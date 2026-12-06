@@ -184,7 +184,7 @@ function ArtistFanCard({
     stat && stat.plays > 0 ? Math.round((stat.msPlayed / stat.plays / 60_000) * 10) / 10 : null;
 
   const cardSizeClass = compact
-    ? 'w-full min-h-[405px] rounded-[24px]'
+    ? 'w-full min-h-[425px] rounded-[24px]'
     : 'w-[400px] min-h-[540px] mx-auto rounded-[28px]';
 
   return (
@@ -327,7 +327,7 @@ function ArtistFanCard({
           )}
 
           {/* Top Editorial Masthead Corners */}
-          <div className={`relative z-10 border-b border-white/15 flex items-start justify-between gap-2 bg-black/25 ${compact ? 'p-3' : 'p-4'}`}>
+          <div className={`relative z-10 shrink-0 border-b border-white/15 flex items-start justify-between gap-2 bg-black/25 ${compact ? 'p-3' : 'p-4'}`}>
             <div className="min-w-0">
               <div className="text-[9px] font-mono uppercase tracking-widest" style={{ color: accentColor }}>
                 ISSUE // {badgeLabel}
@@ -349,16 +349,16 @@ function ArtistFanCard({
             </div>
           </div>
 
-          {/* Asymmetric 58% / 42% Vertical Portrait Split */}
+          {/* Asymmetric 56% / 44% Vertical Portrait Split */}
           <div
-            className="relative z-10 flex-1 min-h-0 grid border-b border-white/15"
+            className="relative z-10 flex-1 min-h-0 overflow-hidden grid border-b border-white/15"
             style={{ gridTemplateColumns: '56% 44%' }}
           >
-            {/* Left 56%: Portrait Thumbnail + Hero Duration + Share/Skip + First/Last Stream */}
-            <div className={`border-r border-white/15 flex flex-col justify-between gap-2 ${compact ? 'p-2.5' : 'p-3.5'}`}>
-              <div className="space-y-2">
-                {artist.images?.[0]?.url && (
-                  <div className={`overflow-hidden rounded-xl border border-white/15 bg-black/40 ${compact ? 'h-24' : 'h-36'}`}>
+            {/* Left 56%: Portrait Thumbnail (spotlight) + Hero Duration + Share/Skip + First Stream */}
+            <div className={`border-r border-white/15 flex flex-col justify-between gap-1.5 min-h-0 ${compact ? 'p-2.5' : 'p-3.5'}`}>
+              <div className="space-y-1.5 min-h-0">
+                {!compact && artist.images?.[0]?.url && (
+                  <div className="overflow-hidden rounded-xl border border-white/15 bg-black/40 h-32">
                     <img
                       src={artist.images[0].url}
                       alt={artist.name}
@@ -445,7 +445,7 @@ function ArtistFanCard({
           </div>
 
           {/* Full-Width Bottom Signature Track Banner (never truncated!) */}
-          <div className={`relative z-10 flex items-center justify-between gap-2.5 bg-black/35 ${compact ? 'p-2.5' : 'p-3.5'}`}>
+          <div className={`relative z-10 shrink-0 flex items-center justify-between gap-2.5 bg-black/35 ${compact ? 'p-2.5' : 'p-3.5'}`}>
             {topSongName ? (
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 {topSongCover && (
