@@ -1,0 +1,823 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, Tray } from 'electron';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as path from 'node:path';
+import {
+  computeEntityYearlyBreakdown,
+  computeHistoryStats,
+  computeRaceData,
+  computeScreenTimeStats,
+  computeTrackSetYearlyBreakdown,
+  invalidateHistoryCache,
+  loadStoredHistory,
+  mergeHistoryRecords,
+  parseSpotifyJsonEntries,
+  saveStoredHistory,
+  type HistoryRecord,
+  type ScreenTimeRange,
+} from './historyStore';
+
+const OAUTH_HOST = '127.0.0.1';
+const OAUTH_PORT = 43821;
+const REDIRECT_URI = `http://${OAUTH_HOST}:${OAUTH_PORT}/callback`;
+
+// Preserve existing local database & auth cache directory after renaming app to SpotStats
+try {
+  const legacyUserData = path.join(app.getPath('appData'), 'spotify-recap');
+  app.setPath('userData', legacyUserData);
+} catch {
+  // Ignore if unsupported
+}
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let activeOAuthServer: http.Server | null = null;
+let pendingOAuthResolve: ((res: { code?: string; state?: string; error?: string }) => void) | null = null;
+
+interface BackgroundSettings {
+  minimizeToTray: boolean;
+  openAtLogin: boolean;
+}
+
+function getBackgroundSettings(): BackgroundSettings {
+  return readJsonFile<BackgroundSettings>('background.json', {
+    minimizeToTray: true,
+    openAtLogin: false,
+  });
+}
+
+function createTrayIcon() {
+  const size = 16;
+  const buf = Buffer.alloc(size * size * 4);
+  const cx = 7.5;
+  const cy = 7.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const idx = (y * size + x) * 4;
+      if (dist <= 7.2) {
+        // Soft circular badge blending #ff4d8d -> #1db954
+        const t = x / (size - 1);
+        const r = Math.round(255 * (1 - t) + 29 * t);
+        const g = Math.round(77 * (1 - t) + 185 * t);
+        const b = Math.round(141 * (1 - t) + 84 * t);
+        const edgeAlpha = dist > 6.2 ? Math.max(0, Math.min(255, Math.round((7.2 - dist) * 255))) : 255;
+        // Inner white dot / ring motif
+        const isInner = dist >= 2.2 && dist <= 3.6;
+        buf[idx] = isInner ? 255 : r;
+        buf[idx + 1] = isInner ? 255 : g;
+        buf[idx + 2] = isInner ? 255 : b;
+        buf[idx + 3] = edgeAlpha;
+      }
+    }
+  }
+  return nativeImage.createFromBuffer(buf, { width: size, height: size });
+}
+
+function ensureTray(): void {
+  if (tray) return;
+  tray = new Tray(createTrayIcon());
+  tray.setToolTip('SpotStats — Đang chạy nền & Auto-Sync');
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Mở SpotStats',
+      click: () => {
+        if (!mainWindow) createWindow();
+        if (mainWindow?.isMinimized()) mainWindow.restore();
+        mainWindow?.show();
+        mainWindow?.focus();
+      },
+    },
+    {
+      label: 'Đồng bộ lịch sử ngay',
+      click: () => {
+        mainWindow?.webContents.send('tray:sync-now');
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Thoát hẳn',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+  tray.on('double-click', () => {
+    if (!mainWindow) createWindow();
+    if (mainWindow?.isMinimized()) mainWindow.restore();
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+}
+
+function getDataFilePath(filename: string): string {
+  return path.join(app.getPath('userData'), filename);
+}
+
+function readJsonFile<T>(filename: string, fallback: T): T {
+  const filePath = getDataFilePath(filename);
+  if (!fs.existsSync(filePath)) return fallback;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonFile(filename: string, data: unknown): void {
+  const filePath = getDataFilePath(filename);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 680,
+    minHeight: 400,
+    backgroundColor: '#000000',
+    frame: false,
+    hasShadow: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const isDev = !app.isPackaged;
+  if (isDev) {
+    void mainWindow.loadURL('http://127.0.0.1:5173');
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+
+  mainWindow.on('close', (event) => {
+    const bg = getBackgroundSettings();
+    if (!isQuitting && bg.minimizeToTray) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function closeActiveOAuthServer(): void {
+  if (pendingOAuthResolve) {
+    pendingOAuthResolve({ error: 'Đã hủy hoặc bắt đầu phiên đăng nhập mới.' });
+    pendingOAuthResolve = null;
+  }
+  if (activeOAuthServer) {
+    activeOAuthServer.close();
+    activeOAuthServer = null;
+  }
+}
+
+function renderCallbackHtml(ok: boolean, message: string): string {
+  const accent = ok ? '#1DB954' : '#ef4444';
+  const title = ok ? 'Đã kết nối Spotify!' : 'Kết nối thất bại';
+  return `<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <title>${title}</title>
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#09090b; color:#fafafa; display:grid; place-items:center; min-height:100vh; }
+    .card { background:#18181b; border:1px solid #27272a; border-radius:20px; padding:32px 36px; max-width:420px; text-align:center; box-shadow:0 20px 50px rgba(0,0,0,.5); }
+    .dot { width:14px; height:14px; border-radius:999px; background:${accent}; margin:0 auto 16px; box-shadow:0 0 20px ${accent}; }
+    h1 { margin:0 0 8px; font-size:20px; }
+    p { margin:0; color:#a1a1aa; font-size:14px; line-height:1.5; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="dot"></div>
+    <h1>${title}</h1>
+    <p>${message}</p>
+  </div>
+</body>
+</html>`;
+}
+
+ipcMain.handle('spotify:start-oauth', async (_event, authUrl: string) => {
+  closeActiveOAuthServer();
+
+  return new Promise((resolve) => {
+    pendingOAuthResolve = resolve;
+    const server = http.createServer((req, res) => {
+      if (!req.url) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+
+      const url = new URL(req.url, `http://${OAUTH_HOST}:${OAUTH_PORT}`);
+      if (url.pathname !== '/callback') {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+
+      const code = url.searchParams.get('code') ?? undefined;
+      const state = url.searchParams.get('state') ?? undefined;
+      const error = url.searchParams.get('error') ?? undefined;
+
+      const ok = Boolean(code && !error);
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        renderCallbackHtml(
+          ok,
+          ok
+            ? 'Bạn có thể đóng tab trình duyệt này và quay lại ứng dụng SpotStats.'
+            : `Lỗi từ Spotify: ${error ?? 'Không nhận được mã xác thực.'}`
+        )
+      );
+
+      pendingOAuthResolve = null;
+      closeActiveOAuthServer();
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      }
+      resolve({ code, state, error });
+    });
+
+    server.on('error', (err) => {
+      pendingOAuthResolve = null;
+      closeActiveOAuthServer();
+      resolve({ error: err.message });
+    });
+
+    activeOAuthServer = server;
+    server.listen(OAUTH_PORT, OAUTH_HOST, () => {
+      void shell.openExternal(authUrl);
+    });
+  });
+});
+
+ipcMain.handle('spotify:get-config', () => {
+  return readJsonFile('config.json', { clientId: '' });
+});
+
+ipcMain.handle('spotify:save-config', (_event, config: { clientId: string }) => {
+  writeJsonFile('config.json', { clientId: config.clientId.trim() });
+});
+
+ipcMain.handle('spotify:get-tokens', () => {
+  const stored = readJsonFile<{ encrypted?: string; plain?: unknown } | null>('auth.json', null);
+  if (!stored) return null;
+
+  try {
+    if (stored.encrypted && safeStorage.isEncryptionAvailable()) {
+      const decrypted = safeStorage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+      return JSON.parse(decrypted);
+    }
+    if (stored.plain) return stored.plain;
+  } catch {
+    return null;
+  }
+  return null;
+});
+
+ipcMain.handle('spotify:save-tokens', (_event, tokens: unknown) => {
+  const serialized = JSON.stringify(tokens);
+  if (safeStorage.isEncryptionAvailable()) {
+    const encrypted = safeStorage.encryptString(serialized).toString('base64');
+    writeJsonFile('auth.json', { encrypted });
+  } else {
+    writeJsonFile('auth.json', { plain: tokens });
+  }
+});
+
+ipcMain.handle('spotify:clear-tokens', () => {
+  const filePath = getDataFilePath('auth.json');
+  if (fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+  }
+});
+
+ipcMain.handle('app:open-external', async (_event, url: string) => {
+  await shell.openExternal(url);
+});
+
+ipcMain.handle('app:get-info', () => ({
+  version: app.getVersion(),
+  userDataPath: app.getPath('userData'),
+  redirectUri: REDIRECT_URI,
+}));
+
+ipcMain.handle('history:pick-files', async () => {
+  const result = await dialog.showOpenDialog({
+    title: 'Chọn file Extended Streaming History JSON',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Spotify JSON', extensions: ['json'] }],
+  });
+  return result.canceled ? [] : result.filePaths;
+});
+
+ipcMain.handle('history:import-files', (_event, filePaths: string[]) => {
+  const userDataPath = app.getPath('userData');
+  const stored = loadStoredHistory(userDataPath);
+  const incoming: HistoryRecord[] = [];
+
+  for (const filePath of filePaths) {
+    if (!fs.existsSync(filePath)) continue;
+    try {
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        incoming.push(...parseSpotifyJsonEntries(parsed));
+      }
+    } catch {
+      // Skip malformed JSON files
+    }
+  }
+
+  const { merged, added, upgraded, skipped } = mergeHistoryRecords(stored.records, incoming);
+  saveStoredHistory(userDataPath, {
+    lastSyncAt: stored.lastSyncAt,
+    records: merged,
+  });
+
+  return {
+    added,
+    upgraded,
+    skipped,
+    totalFiles: filePaths.length,
+    stats: computeHistoryStats(merged, stored.lastSyncAt),
+  };
+});
+
+ipcMain.handle('history:load', () => {
+  const userDataPath = app.getPath('userData');
+  const stored = loadStoredHistory(userDataPath);
+  return {
+    stats: computeHistoryStats(stored.records, stored.lastSyncAt),
+    recentRecords: stored.records.slice(-200).reverse(),
+  };
+});
+
+ipcMain.handle('history:append-recent', (_event, records: HistoryRecord[]) => {
+  const userDataPath = app.getPath('userData');
+  const stored = loadStoredHistory(userDataPath);
+  const { merged, added, upgraded, skipped } = mergeHistoryRecords(stored.records, records);
+  const lastSyncAt = new Date().toISOString();
+
+  const finalRecords = added > 0 || upgraded > 0 ? merged : stored.records;
+  if (added > 0 || upgraded > 0) {
+    saveStoredHistory(userDataPath, {
+      lastSyncAt,
+      records: finalRecords,
+    });
+  } else {
+    stored.lastSyncAt = lastSyncAt;
+  }
+
+  return {
+    added,
+    upgraded,
+    skipped,
+    totalFiles: 0,
+    stats: computeHistoryStats(finalRecords, lastSyncAt),
+  };
+});
+
+ipcMain.handle('history:clear', () => {
+  const filePath = getDataFilePath('history.json');
+  if (fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+  }
+  invalidateHistoryCache();
+});
+
+ipcMain.handle('history:get-race-data', (_event, artistGenresMap?: Record<string, string[]>) => {
+  const userDataPath = app.getPath('userData');
+  const stored = loadStoredHistory(userDataPath);
+  return computeRaceData(stored.records, artistGenresMap ?? {});
+});
+
+ipcMain.handle(
+  'history:get-screen-time',
+  (_event, range: ScreenTimeRange = 'all', artistGenresMap: Record<string, string[]> = {}) => {
+    const userDataPath = app.getPath('userData');
+    const stored = loadStoredHistory(userDataPath);
+    return computeScreenTimeStats(stored.records, range, artistGenresMap);
+  }
+);
+
+ipcMain.handle(
+  'history:get-entity-yearly',
+  (_event, query: { type: 'track' | 'artist'; uri?: string; name: string; artist?: string }) => {
+    const userDataPath = app.getPath('userData');
+    const stored = loadStoredHistory(userDataPath);
+    return computeEntityYearlyBreakdown(stored.records, query);
+  }
+);
+
+ipcMain.handle('history:get-playlist-yearly', (_event, trackUris: string[]) => {
+  const userDataPath = app.getPath('userData');
+  const stored = loadStoredHistory(userDataPath);
+  return computeTrackSetYearlyBreakdown(stored.records, trackUris);
+});
+
+ipcMain.handle('history:export-data', async (_event, range: ScreenTimeRange = 'all') => {
+  const userDataPath = app.getPath('userData');
+  const stored = loadStoredHistory(userDataPath);
+  const now = Date.now();
+  const cutoff =
+    range === '4w'
+      ? now - 28 * 86_400_000
+      : range === '6m'
+        ? now - 180 * 86_400_000
+        : range === '1y'
+          ? now - 365 * 86_400_000
+          : 0;
+  const records = cutoff > 0 ? stored.records.filter((r) => r.tsMs >= cutoff) : stored.records;
+
+  const label = range === 'all' ? 'lifetime' : range;
+  const saveRes = await dialog.showSaveDialog({
+    title: `Xuất dữ liệu nghe nhạc (${label})`,
+    defaultPath: `spotify-recap-${label}-${new Date().toISOString().slice(0, 10)}.json`,
+    filters: [
+      { name: 'JSON (Full Data + Stats)', extensions: ['json'] },
+      { name: 'CSV (Excel / Google Sheets)', extensions: ['csv'] },
+    ],
+  });
+
+  if (saveRes.canceled || !saveRes.filePath) {
+    return { canceled: true, count: 0 };
+  }
+
+  const ext = path.extname(saveRes.filePath).toLowerCase();
+  if (ext === '.csv') {
+    const esc = (s: string) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+    const header = 'ts,trackName,artistName,albumName,msPlayed,minutes,skipped,source,trackUri\n';
+    const rows = records
+      .map((r) =>
+        [
+          esc(r.ts),
+          esc(r.trackName),
+          esc(r.artistName),
+          esc(r.albumName),
+          r.msPlayed,
+          (r.msPlayed / 60_000).toFixed(2),
+          r.skipped ? 'true' : 'false',
+          r.source,
+          esc(r.trackUri),
+        ].join(',')
+      )
+      .join('\n');
+    fs.writeFileSync(saveRes.filePath, '\uFEFF' + header + rows, 'utf-8');
+  } else {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      range,
+      totalRecords: records.length,
+      summary: computeScreenTimeStats(records, 'all', {}),
+      records,
+    };
+    fs.writeFileSync(saveRes.filePath, JSON.stringify(payload, null, 2), 'utf-8');
+  }
+
+  return { canceled: false, filePath: saveRes.filePath, count: records.length };
+});
+
+ipcMain.handle('app:create-desktop-shortcut', () => {
+  const desktopDir = app.getPath('desktop');
+  const shortcutPath = path.join(desktopDir, 'SpotStats.lnk');
+  const appRoot = app.getAppPath();
+  const isPackaged = app.isPackaged;
+
+  const unpackedExe = path.join(appRoot, 'release', 'win-unpacked', 'SpotStats.exe');
+  const targetExe = isPackaged
+    ? process.execPath
+    : fs.existsSync(unpackedExe)
+      ? unpackedExe
+      : process.execPath;
+  const useArgs = targetExe === process.execPath && !isPackaged ? `"${appRoot}"` : '';
+
+  const ok = shell.writeShortcutLink(shortcutPath, 'create', {
+    target: targetExe,
+    args: useArgs,
+    cwd: path.dirname(targetExe),
+    description: 'SpotStats — Personal Spotify Analytics & Mix Studio',
+  });
+
+  return { ok, shortcutPath, targetExe };
+});
+
+const lyricsCache = new Map<string, { syncedLyrics: string | null; plainLyrics: string | null }>();
+
+ipcMain.handle(
+  'lyrics:get',
+  async (
+    _event,
+    params: { trackName: string; artistName: string; albumName?: string; durationSec?: number }
+  ) => {
+    const trackName = params.trackName?.trim() || '';
+    const artistName = params.artistName?.trim() || '';
+    if (!trackName || !artistName) return { syncedLyrics: null, plainLyrics: null };
+
+    const key = `${trackName.toLowerCase()}::${artistName.toLowerCase()}`;
+    const cached = lyricsCache.get(key);
+    if (cached) return cached;
+
+    try {
+      const qs = new URLSearchParams({
+        track_name: trackName,
+        artist_name: artistName,
+      });
+      if (params.albumName) qs.set('album_name', params.albumName);
+      if (params.durationSec) qs.set('duration', String(Math.round(params.durationSec)));
+
+      let res = await fetch(`https://lrclib.net/api/get?${qs.toString()}`, {
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          syncedLyrics?: string | null;
+          plainLyrics?: string | null;
+        };
+        const out = {
+          syncedLyrics: data.syncedLyrics ?? null,
+          plainLyrics: data.plainLyrics ?? null,
+        };
+        if (out.syncedLyrics || out.plainLyrics) {
+          lyricsCache.set(key, out);
+          return out;
+        }
+      }
+
+      // Fallback to LRCLIB search if exact match wasn't found
+      const searchQs = new URLSearchParams({
+        track_name: trackName,
+        artist_name: artistName,
+      });
+      res = await fetch(`https://lrclib.net/api/search?${searchQs.toString()}`, {
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.ok) {
+        const list = (await res.json()) as Array<{
+          syncedLyrics?: string | null;
+          plainLyrics?: string | null;
+        }>;
+        const first = list?.[0];
+        if (first && (first.syncedLyrics || first.plainLyrics)) {
+          const out = {
+            syncedLyrics: first.syncedLyrics ?? null,
+            plainLyrics: first.plainLyrics ?? null,
+          };
+          lyricsCache.set(key, out);
+          return out;
+        }
+      }
+    } catch {
+      // Ignore network/timeout errors
+    }
+
+    const empty = { syncedLyrics: null, plainLyrics: null };
+    lyricsCache.set(key, empty);
+    return empty;
+  }
+);
+
+ipcMain.handle('window:minimize', () => {
+  mainWindow?.minimize();
+});
+
+ipcMain.handle('window:toggle-maximize', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+
+ipcMain.handle('window:close', () => {
+  mainWindow?.close();
+});
+
+ipcMain.handle('window:set-mini-mode', (_event, mini: boolean) => {
+  if (!mainWindow) return;
+  if (mini) {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    mainWindow.setMinimumSize(660, 380);
+    mainWindow.setSize(760, 440, true);
+    mainWindow.setAlwaysOnTop(true, 'floating');
+  } else {
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.setMinimumSize(880, 600);
+    mainWindow.setSize(1240, 820, true);
+    mainWindow.center();
+  }
+});
+
+ipcMain.handle('theme:get', () => {
+  return readJsonFile('theme.json', { presetId: 'recap-pink', customCss: '' });
+});
+
+ipcMain.handle('theme:save', (_event, theme: { presetId: string; customCss: string }) => {
+  writeJsonFile('theme.json', theme);
+});
+
+ipcMain.handle('app:get-background-settings', () => {
+  return getBackgroundSettings();
+});
+
+ipcMain.handle('app:save-background-settings', (_event, next: BackgroundSettings) => {
+  const sanitized: BackgroundSettings = {
+    minimizeToTray: Boolean(next.minimizeToTray),
+    openAtLogin: Boolean(next.openAtLogin),
+  };
+  writeJsonFile('background.json', sanitized);
+  try {
+    app.setLoginItemSettings({ openAtLogin: sanitized.openAtLogin });
+  } catch {
+    // Ignore on platforms/modes where login items aren't supported
+  }
+  return sanitized;
+});
+
+const negativeGenreLookupCache = new Set<string>();
+
+async function lookupItunesArtistGenre(artistName: string): Promise<string | null> {
+  try {
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
+      artistName
+    )}&entity=musicArtist&limit=1`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      results?: Array<{ artistName?: string; primaryGenreName?: string }>;
+    };
+    const hit = json.results?.[0];
+    return hit?.primaryGenreName?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+ipcMain.handle('genres:enrich-artists', async (_event, artistNames: string[] = []) => {
+  const cache = readJsonFile<Record<string, string[]>>('artist-genres.json', {});
+  const pending: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rawName of artistNames) {
+    const trimmed = rawName?.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key) || (cache[key]?.length ?? 0) > 0 || negativeGenreLookupCache.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    pending.push(trimmed);
+    if (pending.length >= 45) break;
+  }
+
+  let updated = false;
+  const concurrency = 6;
+  for (let i = 0; i < pending.length; i += concurrency) {
+    const batch = pending.slice(i, i + concurrency);
+    await Promise.all(
+      batch.map(async (name) => {
+        const key = name.toLowerCase();
+        const genre = await lookupItunesArtistGenre(name);
+        if (genre) {
+          cache[key] = [genre];
+          updated = true;
+        } else {
+          negativeGenreLookupCache.add(key);
+        }
+      })
+    );
+  }
+
+  if (updated) {
+    writeJsonFile('artist-genres.json', cache);
+  }
+  return cache;
+});
+
+ipcMain.handle('audio:get-cache', () => {
+  return readJsonFile<Record<string, unknown>>('track-audio-cache.json', {});
+});
+
+ipcMain.handle('audio:save-cache', (_event, entries: Record<string, unknown>) => {
+  if (!entries || typeof entries !== 'object') return;
+  const existing = readJsonFile<Record<string, unknown>>('track-audio-cache.json', {});
+  const merged = { ...existing, ...entries };
+  writeJsonFile('track-audio-cache.json', merged);
+});
+
+ipcMain.handle(
+  'audio:fetch-preview',
+  async (_event, params: { trackName: string; artistName: string }) => {
+    const cleanTrack = (params?.trackName ?? '').trim();
+    const cleanArtist = (params?.artistName ?? '').trim();
+    const q = `${cleanTrack} ${cleanArtist}`.trim();
+    if (!q) return { gainDb: null, audioBase64: null, source: null };
+
+    let gainDb: number | null = null;
+    let previewUrl: string | null = null;
+    let source: 'deezer' | 'itunes' | null = null;
+
+    try {
+      const dzSearchRes = await fetch(
+        `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=1`
+      );
+      if (dzSearchRes.ok) {
+        const dzJson = (await dzSearchRes.json()) as { data?: Array<{ id: number; preview?: string }> };
+        const first = dzJson.data?.[0];
+        if (first?.id) {
+          const dzTrackRes = await fetch(`https://api.deezer.com/track/${first.id}`);
+          if (dzTrackRes.ok) {
+            const tr = (await dzTrackRes.json()) as { gain?: number; preview?: string };
+            if (typeof tr.gain === 'number' && Number.isFinite(tr.gain)) {
+              gainDb = tr.gain;
+            }
+            if (tr.preview) {
+              previewUrl = tr.preview;
+              source = 'deezer';
+            }
+          } else if (first.preview) {
+            previewUrl = first.preview;
+            source = 'deezer';
+          }
+        }
+      }
+    } catch {
+      // Fall back to iTunes
+    }
+
+    if (!previewUrl) {
+      try {
+        const itRes = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=1`
+        );
+        if (itRes.ok) {
+          const itJson = (await itRes.json()) as { results?: Array<{ previewUrl?: string }> };
+          const url = itJson.results?.[0]?.previewUrl;
+          if (url) {
+            previewUrl = url;
+            source = 'itunes';
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (!previewUrl) {
+      return { gainDb, audioBase64: null, source: null };
+    }
+
+    try {
+      const audioRes = await fetch(previewUrl);
+      if (!audioRes.ok) return { gainDb, audioBase64: null, source: null };
+      const buf = Buffer.from(await audioRes.arrayBuffer());
+      return {
+        gainDb,
+        audioBase64: buf.toString('base64'),
+        source,
+      };
+    } catch {
+      return { gainDb, audioBase64: null, source: null };
+    }
+  }
+);
+
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
+app.whenReady().then(() => {
+  ensureTray();
+  const bg = getBackgroundSettings();
+  try {
+    app.setLoginItemSettings({ openAtLogin: bg.openAtLogin });
+  } catch {
+    // Ignore
+  }
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  closeActiveOAuthServer();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
