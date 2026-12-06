@@ -159,6 +159,7 @@ const DEEP_CALM_KEYWORDS = [
   'meditation',
   'sad',
   'chamber',
+  'instrumental',
   'downtempo',
 ];
 

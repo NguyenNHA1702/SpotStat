@@ -670,6 +670,7 @@ export function StoryMode({
   const [shiftFocusYear, setShiftFocusYear] = useState<string>('multi');
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
   const [scanningTopAudio, setScanningTopAudio] = useState<{ done: number; total: number } | null>(null);
+  const autoScannedRef = useRef<Set<string>>(new Set());
   const posterRef = useRef<HTMLDivElement>(null);
   const audioCache = useAudioAnalysisCache();
   const userMetaMap = useTrackUserMetaMap();
@@ -694,6 +695,36 @@ export function StoryMode({
     }
     setScanningTopAudio(null);
   }
+
+  // Auto-scan uncached Top Tracks waveform when entering Story Mode so High Tempo / Chill classification is accurate
+  useEffect(() => {
+    const candidates = topTracks.slice(0, 20).filter((t) => {
+      const k = getTrackAudioKey(t);
+      return !audioCache[k] && !autoScannedRef.current.has(k);
+    });
+    if (candidates.length === 0 || scanningTopAudio) return;
+
+    let cancelled = false;
+    for (const t of candidates) autoScannedRef.current.add(getTrackAudioKey(t));
+    setScanningTopAudio({ done: 0, total: candidates.length });
+
+    void (async () => {
+      let done = 0;
+      for (let i = 0; i < candidates.length; i += 2) {
+        if (cancelled) break;
+        await Promise.all(
+          candidates.slice(i, i + 2).map((tr) => analyzeSingleTrackAudio(tr).catch(() => null))
+        );
+        done = Math.min(candidates.length, i + 2);
+        if (!cancelled) setScanningTopAudio({ done, total: candidates.length });
+      }
+      if (!cancelled) setScanningTopAudio(null);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [topTracks, audioCache, scanningTopAudio]);
 
   const skipAndTempoSummary = useMemo(() => {
     // 1) Skip behavior across deduplicated track stats
