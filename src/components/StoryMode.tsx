@@ -3188,7 +3188,7 @@ export function StoryMode({
             </motion.div>
           )}
 
-          {/* 17. SHAREABLE POSTER */}
+          {/* 17. SHAREABLE POSTER (Editorial Swiss-Grid & Magazine Poster) */}
           {activeSlideId === 'poster' && (
             <motion.div
               key={`poster-${timeRange}`}
@@ -3199,136 +3199,183 @@ export function StoryMode({
             >
               <div
                 ref={posterRef}
-                className="w-full max-w-[680px] rounded-3xl overflow-hidden bg-[#10121a] border border-white/15 shadow-[0_28px_80px_rgba(0,0,0,0.75)] relative"
+                className="w-full max-w-[580px] rounded-2xl overflow-hidden border border-white/20 shadow-[0_32px_90px_rgba(0,0,0,0.75)] relative text-white"
+                style={{
+                  background: `linear-gradient(155deg, ${rangeTheme.accent}30 0%, #141724 42%, #0e1018 72%, ${rangeTheme.secondary}26 100%)`,
+                }}
               >
-                {/* Top Hero Banner */}
-                <div
-                  className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10"
-                  style={{
-                    background: `linear-gradient(135deg, ${rangeTheme.accent}28, #10121a 60%, ${rangeTheme.secondary}28)`,
-                  }}
-                >
-                  <div className="flex items-center gap-4 min-w-0">
-                    {top1ArtistEntry?.item.images?.[0]?.url ? (
-                      <img
-                        src={top1ArtistEntry.item.images[0].url}
-                        alt={top1ArtistEntry.item.name}
-                        className="w-20 h-20 rounded-2xl object-cover shadow-xl ring-2 ring-white/20 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-20 h-20 rounded-2xl bg-black/50 flex items-center justify-center shrink-0">
-                        <Sparkles className="w-8 h-8" style={{ color: rangeTheme.accent }} />
-                      </div>
-                    )}
-                    <div className="min-w-0 text-left space-y-1">
-                      <div className="text-[11px] font-bold uppercase tracking-widest" style={{ color: rangeTheme.accent }}>
-                        SPOTSTATS RECAP • {RANGE_LABELS[timeRange].toUpperCase()}
-                      </div>
-                      <div className="text-2xl font-black text-white truncate">
-                        {user.display_name ?? user.id}
-                      </div>
-                      <div className="text-xs text-zinc-300 truncate">
-                        #1 Nghệ sĩ: <strong className="text-white">{top1ArtistEntry?.item.name ?? '—'}</strong> •{' '}
-                        #1 Bài hát: <strong className="text-white">{top1TrackEntry?.item.name ?? '—'}</strong>
-                      </div>
+                {/* Top Editorial Masthead */}
+                <div className="px-6 pt-6 pb-4 border-b border-white/15 flex items-start justify-between gap-4">
+                  <div className="min-w-0 text-left space-y-2">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.26em] text-white/75">
+                      SPOTSTATS ARCHIVE • {RANGE_LABELS[timeRange].toUpperCase()}
+                    </div>
+                    <h3 className="text-3xl sm:text-4xl font-black tracking-tight leading-[0.98] text-white break-words">
+                      {user.display_name ?? user.id}
+                    </h3>
+                    {/* Outlined Pill Tags (inspired by editorial bio cards) */}
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <span className="px-2.5 py-0.5 rounded-full border border-white/35 text-[10px] font-semibold text-white/90 capitalize">
+                        {topGenres[0]?.name ?? 'Music'}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full border border-white/35 text-[10px] font-semibold text-white/90 tabular-nums">
+                        {totalMinutesNum > 0
+                          ? `${Math.round(totalMinutesNum / 60).toLocaleString('vi-VN')} giờ`
+                          : '—'}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full border border-white/35 text-[10px] font-semibold text-white/90 tabular-nums">
+                        Skip {skipAndTempoSummary.recentSkipPct ?? skipAndTempoSummary.allTimeSkipPct ?? '—'}%
+                      </span>
                     </div>
                   </div>
-                  <div className="text-left sm:text-right shrink-0">
-                    <div className="text-[10px] uppercase tracking-wider text-zinc-400">Tổng thời gian</div>
-                    <div className="text-2xl font-black text-white tabular-nums">
-                      {totalMinutesNum > 0 ? `${totalMinutesNum.toLocaleString('vi-VN')} phút` : '—'}
-                    </div>
-                    <div className="text-[11px] font-semibold" style={{ color: rangeTheme.secondary }}>
-                      {totalMinutesNum > 0 ? `≈ ${Math.round(totalMinutesNum / 60).toLocaleString('vi-VN')} giờ nghe` : ''}
-                    </div>
+                  <div className="shrink-0 flex flex-col items-end gap-1">
+                    <span
+                      className="text-4xl font-black leading-none select-none"
+                      style={{ color: rangeTheme.accent }}
+                      aria-hidden="true"
+                    >
+                      ✳
+                    </span>
+                    <span className="text-[10px] font-mono text-white/60">
+                      {new Date().getFullYear()}
+                    </span>
                   </div>
                 </div>
 
-                {/* Body: Top 5 Artists & Songs */}
-                <div className="p-6 space-y-5 bg-[#10121a]">
-                  <div className="grid sm:grid-cols-2 gap-4 text-left">
-                    <div className="p-4 rounded-2xl bg-white/[0.035] border border-white/[0.08] space-y-2.5">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                {/* Middle Asymmetric Swiss Grid */}
+                <div className="grid sm:grid-cols-12 border-b border-white/15 text-left">
+                  {/* Left Column: Hero Portrait + Narrative */}
+                  <div className="sm:col-span-5 p-5 sm:border-r border-white/15 flex flex-col justify-between gap-4">
+                    <div className="space-y-3">
+                      <div className="relative rounded-xl overflow-hidden border border-white/15 aspect-[4/4.2] bg-black/40">
+                        {top1ArtistEntry?.item.images?.[0]?.url ? (
+                          <img
+                            src={top1ArtistEntry.item.images[0].url}
+                            alt={top1ArtistEntry.item.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center">
+                            <Sparkles className="w-10 h-10" style={{ color: rangeTheme.accent }} />
+                          </div>
+                        )}
+                        <div className="absolute inset-x-0 bottom-0 p-2.5 bg-gradient-to-t from-black/90 via-black/55 to-transparent">
+                          <div className="text-[9px] font-bold uppercase tracking-wider" style={{ color: rangeTheme.accent }}>
+                            #1 Nghệ sĩ chủ đạo
+                          </div>
+                          <div className="text-sm font-black text-white truncate">
+                            {top1ArtistEntry?.item.name ?? '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] leading-relaxed text-zinc-300">
+                        <strong className="text-white">
+                          {totalMinutesNum > 0 ? totalMinutesNum.toLocaleString('vi-VN') : '—'} phút
+                        </strong>{' '}
+                        đồng hành cùng âm nhạc, dẫn đầu bởi{' '}
+                        <strong style={{ color: rangeTheme.secondary }}>
+                          {top1TrackEntry?.item.name ?? '—'}
+                        </strong>
+                        .
+                      </p>
+                    </div>
+
+                    {/* 3-Cover Strip of Top 3 Tracks */}
+                    <div className="space-y-1.5">
+                      <div className="text-[9px] font-bold uppercase tracking-wider text-zinc-400">
+                        Top 3 Bìa Đĩa
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {activeTracks.slice(0, 3).map((t, i) => (
+                          <div
+                            key={`${t.item.id}-${i}`}
+                            className="aspect-square rounded-lg overflow-hidden border border-white/15 bg-black/40"
+                          >
+                            {t.item.album?.images?.[0]?.url ? (
+                              <img
+                                src={t.item.album.images[0].url}
+                                alt={t.item.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-zinc-500">
+                                #{i + 1}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Column: Structured Hairline Lists */}
+                  <div className="sm:col-span-7 divide-y divide-white/15">
+                    <div className="p-4 space-y-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                         Top 5 Nghệ Sĩ
                       </div>
-                      <ol className="space-y-2 text-sm font-extrabold" style={{ color: rangeTheme.accent }}>
+                      <ol className="space-y-1.5 text-xs font-extrabold" style={{ color: rangeTheme.accent }}>
                         {activeArtists.slice(0, 5).map((a, i) => (
                           <li key={a.item.id} className="flex items-center justify-between gap-2">
                             <span className="truncate">
-                              <span className="text-zinc-500 mr-2">{i + 1}.</span>
+                              <span className="text-zinc-500 mr-1.5">{i + 1}.</span>
                               {a.item.name}
                             </span>
-                            <span className="text-[11px] font-semibold text-zinc-400 shrink-0 tabular-nums">
+                            <span className="text-[10px] font-semibold text-zinc-300 shrink-0 tabular-nums">
                               {formatMinutes(a.msPlayed)}
                             </span>
                           </li>
                         ))}
                       </ol>
                     </div>
-                    <div className="p-4 rounded-2xl bg-white/[0.035] border border-white/[0.08] space-y-2.5">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+
+                    <div className="p-4 space-y-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                         Top 5 Bài Hát
                       </div>
-                      <ol className="space-y-2 text-sm font-extrabold" style={{ color: rangeTheme.secondary }}>
+                      <ol className="space-y-1.5 text-xs font-extrabold" style={{ color: rangeTheme.secondary }}>
                         {activeTracks.slice(0, 5).map((t, i) => (
                           <li key={t.item.id} className="flex items-center justify-between gap-2">
                             <span className="truncate">
-                              <span className="text-zinc-500 mr-2">{i + 1}.</span>
+                              <span className="text-zinc-500 mr-1.5">{i + 1}.</span>
                               {t.item.name}
                             </span>
-                            <span className="text-[11px] font-semibold text-zinc-400 shrink-0 tabular-nums">
+                            <span className="text-[10px] font-semibold text-zinc-300 shrink-0 tabular-nums">
                               {t.plays > 0 ? `${t.plays} lượt` : ''}
                             </span>
                           </li>
                         ))}
                       </ol>
                     </div>
-                  </div>
 
-                  {/* Clean 2x2 Key Highlights Grid (no cramped text truncation) */}
-                  <div className="grid sm:grid-cols-2 gap-3 text-left">
-                    <div className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wider text-zinc-400">Gu thể loại #1</div>
-                        <div className="text-base font-black capitalize mt-0.5" style={{ color: rangeTheme.accent }}>
-                          {topGenres[0]?.name ?? 'Music'}
+                    <div className="grid grid-cols-2 divide-x divide-white/15">
+                      <div className="p-3.5">
+                        <div className="text-[9px] uppercase tracking-wider text-rose-300 font-bold">
+                          High Tempo
+                        </div>
+                        <div className="text-xs font-black text-white mt-0.5 break-words">
+                          {skipAndTempoSummary.topHighTempoList[0]?.track.name ?? '—'}
                         </div>
                       </div>
-                      <div className="text-right text-[11px] text-zinc-400">
-                        {topGenres.slice(1, 3).map((g) => g.name).join(' • ')}
-                      </div>
-                    </div>
-
-                    <div className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wider text-zinc-400">Hành vi Skip</div>
-                        <div className="text-base font-black tabular-nums text-amber-300 mt-0.5">
-                          {skipAndTempoSummary.recentSkipPct ?? skipAndTempoSummary.allTimeSkipPct ?? '—'}% (90d)
+                      <div className="p-3.5">
+                        <div className="text-[9px] uppercase tracking-wider text-indigo-300 font-bold">
+                          Chill Song
                         </div>
-                      </div>
-                      <div className="text-right text-[11px] text-zinc-400">
-                        All-Time: {skipAndTempoSummary.allTimeSkipPct ?? '—'}%
-                      </div>
-                    </div>
-
-                    <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25">
-                      <div className="text-[10px] uppercase tracking-wider text-rose-300 font-bold">
-                        Best High Tempo Song
-                      </div>
-                      <div className="text-sm font-black text-white mt-0.5 break-words">
-                        {skipAndTempoSummary.topHighTempoList[0]?.track.name ?? '—'}
-                      </div>
-                    </div>
-
-                    <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/25">
-                      <div className="text-[10px] uppercase tracking-wider text-indigo-300 font-bold">
-                        Best Chill Song
-                      </div>
-                      <div className="text-sm font-black text-white mt-0.5 break-words">
-                        {skipAndTempoSummary.topChillList[0]?.track.name ?? '—'}
+                        <div className="text-xs font-black text-white mt-0.5 break-words">
+                          {skipAndTempoSummary.topChillList[0]?.track.name ?? '—'}
+                        </div>
                       </div>
                     </div>
                   </div>
+                </div>
+
+                {/* Editorial Footer */}
+                <div className="px-6 py-3 flex items-center justify-between text-[10px] font-mono uppercase tracking-widest text-white/70 bg-black/30">
+                  <span>SPOTSTATS // PERSONAL EDITION</span>
+                  <span style={{ color: rangeTheme.accent }}>
+                    {topGenres.slice(0, 3).map((g) => g.name).join(' · ') || 'MUSIC'}
+                  </span>
                 </div>
               </div>
 
