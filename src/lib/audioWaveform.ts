@@ -130,10 +130,15 @@ export async function analyzeSingleTrackAudio(
 
   const key = getTrackAudioKey(track);
   const artistName = track.artists?.[0]?.name ?? '';
-  const fetched = await bridge.fetchTrackAudioPreview({
-    trackName: track.name,
-    artistName,
-  });
+  const fetched = await Promise.race([
+    bridge.fetchTrackAudioPreview({
+      trackName: track.name,
+      artistName,
+    }),
+    new Promise<{ gainDb: null; audioBase64: null; source: null }>((resolve) =>
+      setTimeout(() => resolve({ gainDb: null, audioBase64: null, source: null }), 6000)
+    ),
+  ]);
 
   let entry: AudioAnalysisEntry = {
     bpm: null,

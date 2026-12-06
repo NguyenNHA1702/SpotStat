@@ -175,11 +175,11 @@ function ArtistFanCard({
     stat && stat.plays > 0 ? Math.round((stat.msPlayed / stat.plays / 60_000) * 10) / 10 : null;
 
   const cardSizeClass = compact
-    ? 'w-full min-h-[305px] rounded-2xl'
-    : 'w-[370px] min-h-[470px] mx-auto rounded-2xl';
+    ? 'w-full min-h-[345px] rounded-2xl'
+    : 'w-[390px] min-h-[490px] mx-auto rounded-2xl';
 
   return (
-    <div style={{ perspective: 1200 }} className={compact ? 'w-full' : 'w-[370px] mx-auto'}>
+    <div style={{ perspective: 1200 }} className={compact ? 'w-full' : 'w-[390px] mx-auto'}>
       <motion.div
         onClick={() => interactiveFlip && setFlipped((f) => !f)}
         animate={{ rotateY: flipped ? 180 : 0 }}
@@ -282,25 +282,29 @@ function ArtistFanCard({
             </div>
 
             <div
-              className={`pt-2 border-t border-white/20 grid grid-cols-3 gap-1.5 text-white ${
+              className={`pt-2 border-t border-white/20 grid grid-cols-3 gap-1 text-white ${
                 compact ? 'text-[10px]' : 'text-xs'
               }`}
             >
               <div>
-                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Thời lượng</div>
-                <div className="font-extrabold truncate">
-                  {stat ? formatMinutes(stat.msPlayed) : `#${rank}`}
+                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Thời gian</div>
+                <div className="font-extrabold whitespace-nowrap">
+                  {stat
+                    ? stat.msPlayed >= 3_600_000
+                      ? `${Math.round(stat.msPlayed / 3_600_000)}h`
+                      : `${Math.round(stat.msPlayed / 60_000)}p`
+                    : `#${rank}`}
                 </div>
               </div>
               <div>
                 <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài</div>
-                <div className="font-extrabold truncate">
+                <div className="font-extrabold whitespace-nowrap">
                   {stat?.uniqueTracksCount ? `${stat.uniqueTracksCount} bài` : '—'}
                 </div>
               </div>
               <div>
-                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Lượt nghe</div>
-                <div className="font-extrabold truncate">
+                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Lượt</div>
+                <div className="font-extrabold whitespace-nowrap">
                   {stat ? `${stat.plays.toLocaleString('vi-VN')}` : '—'}
                 </div>
               </div>
@@ -671,6 +675,7 @@ export function StoryMode({
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
   const [scanningTopAudio, setScanningTopAudio] = useState<{ done: number; total: number } | null>(null);
   const autoScannedRef = useRef<Set<string>>(new Set());
+  const isScanningRef = useRef(false);
   const posterRef = useRef<HTMLDivElement>(null);
   const audioCache = useAudioAnalysisCache();
   const userMetaMap = useTrackUserMetaMap();
@@ -679,52 +684,58 @@ export function StoryMode({
     setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
   async function scanTopTracksWaveform(force = false) {
+    if (isScanningRef.current) return;
     const candidates = topTracks.slice(0, 20);
     const targets = force
       ? candidates
       : candidates.filter((t) => !audioCache[getTrackAudioKey(t)]);
     if (targets.length === 0) return;
+    isScanningRef.current = true;
     setScanningTopAudio({ done: 0, total: targets.length });
     let done = 0;
-    for (let i = 0; i < targets.length; i += 2) {
-      await Promise.all(
-        targets.slice(i, i + 2).map((tr) => analyzeSingleTrackAudio(tr).catch(() => null))
-      );
-      done = Math.min(targets.length, i + 2);
-      setScanningTopAudio({ done, total: targets.length });
+    try {
+      for (let i = 0; i < targets.length; i += 4) {
+        await Promise.all(
+          targets.slice(i, i + 4).map((tr) => analyzeSingleTrackAudio(tr).catch(() => null))
+        );
+        done = Math.min(targets.length, i + 4);
+        setScanningTopAudio({ done, total: targets.length });
+      }
+    } finally {
+      isScanningRef.current = false;
+      setScanningTopAudio(null);
     }
-    setScanningTopAudio(null);
   }
 
-  // Auto-scan uncached Top Tracks waveform when entering Story Mode so High Tempo / Chill classification is accurate
+  // Auto-scan uncached Top Tracks waveform once when Story Mode loads or topTracks change
   useEffect(() => {
+    if (isScanningRef.current || topTracks.length === 0) return;
     const candidates = topTracks.slice(0, 20).filter((t) => {
       const k = getTrackAudioKey(t);
       return !audioCache[k] && !autoScannedRef.current.has(k);
     });
-    if (candidates.length === 0 || scanningTopAudio) return;
+    if (candidates.length === 0) return;
 
-    let cancelled = false;
     for (const t of candidates) autoScannedRef.current.add(getTrackAudioKey(t));
+    isScanningRef.current = true;
     setScanningTopAudio({ done: 0, total: candidates.length });
 
     void (async () => {
       let done = 0;
-      for (let i = 0; i < candidates.length; i += 2) {
-        if (cancelled) break;
-        await Promise.all(
-          candidates.slice(i, i + 2).map((tr) => analyzeSingleTrackAudio(tr).catch(() => null))
-        );
-        done = Math.min(candidates.length, i + 2);
-        if (!cancelled) setScanningTopAudio({ done, total: candidates.length });
+      try {
+        for (let i = 0; i < candidates.length; i += 4) {
+          await Promise.all(
+            candidates.slice(i, i + 4).map((tr) => analyzeSingleTrackAudio(tr).catch(() => null))
+          );
+          done = Math.min(candidates.length, i + 4);
+          setScanningTopAudio({ done, total: candidates.length });
+        }
+      } finally {
+        isScanningRef.current = false;
+        setScanningTopAudio(null);
       }
-      if (!cancelled) setScanningTopAudio(null);
     })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [topTracks, audioCache, scanningTopAudio]);
+  }, [topTracks]);
 
   const skipAndTempoSummary = useMemo(() => {
     // 1) Skip behavior across deduplicated track stats
@@ -1315,7 +1326,7 @@ export function StoryMode({
       </div>
 
       {/* Slide Content */}
-      <div className="relative z-30 my-auto py-3 max-w-5xl w-full mx-auto overflow-y-auto max-h-[calc(100vh-175px)]">
+      <div className="relative z-30 my-auto py-3 max-w-6xl w-full mx-auto overflow-y-auto max-h-[calc(100vh-175px)]">
         <AnimatePresence mode="wait">
           {/* 1. INTRO SLIDE (Unique per timeRange!) */}
           {activeSlideId === 'intro' && (
@@ -2013,11 +2024,11 @@ export function StoryMode({
                   )}
                 </div>
               ) : (
-                <div className="max-w-5xl mx-auto space-y-2">
+                <div className="max-w-6xl mx-auto space-y-2.5">
                   <div className="text-[11px] text-zinc-400 text-center">
                     Bấm vào từng thẻ nghệ sĩ để lật mặt sau xem chi tiết
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
                   {activeArtists.slice(0, 5).map((entry, idx) => {
                     const hist = historyStats?.artistPeriodRankHistory?.[entry.item.name.toLowerCase()];
                     const pIdx = hist ? hist.findIndex((p) => p.period === screenTimeRangeKey) : -1;
@@ -3184,98 +3195,137 @@ export function StoryMode({
               initial={{ opacity: 0, y: 12, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              className="flex flex-col items-center gap-4"
+              className="flex flex-col items-center gap-4 w-full"
             >
               <div
                 ref={posterRef}
-                className="w-full max-w-[440px] rounded-3xl overflow-hidden bg-[#12141c] border border-white/15 shadow-2xl relative"
+                className="w-full max-w-[680px] rounded-3xl overflow-hidden bg-[#10121a] border border-white/15 shadow-[0_28px_80px_rgba(0,0,0,0.75)] relative"
               >
-                {/* Top Hero Header */}
+                {/* Top Hero Banner */}
                 <div
-                  className="p-5 flex items-center gap-4 border-b border-white/10"
+                  className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10"
                   style={{
-                    background: `linear-gradient(135deg, ${rangeTheme.accent}28, #12141c 65%, ${rangeTheme.secondary}28)`,
+                    background: `linear-gradient(135deg, ${rangeTheme.accent}28, #10121a 60%, ${rangeTheme.secondary}28)`,
                   }}
                 >
-                  {top1ArtistEntry?.item.images?.[0]?.url ? (
-                    <img
-                      src={top1ArtistEntry.item.images[0].url}
-                      alt={top1ArtistEntry.item.name}
-                      className="w-20 h-20 rounded-2xl object-cover shadow-xl ring-1 ring-white/20 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-20 h-20 rounded-2xl bg-black/50 flex items-center justify-center shrink-0">
-                      <Sparkles className="w-8 h-8" style={{ color: rangeTheme.accent }} />
+                  <div className="flex items-center gap-4 min-w-0">
+                    {top1ArtistEntry?.item.images?.[0]?.url ? (
+                      <img
+                        src={top1ArtistEntry.item.images[0].url}
+                        alt={top1ArtistEntry.item.name}
+                        className="w-20 h-20 rounded-2xl object-cover shadow-xl ring-2 ring-white/20 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-20 h-20 rounded-2xl bg-black/50 flex items-center justify-center shrink-0">
+                        <Sparkles className="w-8 h-8" style={{ color: rangeTheme.accent }} />
+                      </div>
+                    )}
+                    <div className="min-w-0 text-left space-y-1">
+                      <div className="text-[11px] font-bold uppercase tracking-widest" style={{ color: rangeTheme.accent }}>
+                        SPOTSTATS RECAP • {RANGE_LABELS[timeRange].toUpperCase()}
+                      </div>
+                      <div className="text-2xl font-black text-white truncate">
+                        {user.display_name ?? user.id}
+                      </div>
+                      <div className="text-xs text-zinc-300 truncate">
+                        #1 Nghệ sĩ: <strong className="text-white">{top1ArtistEntry?.item.name ?? '—'}</strong> •{' '}
+                        #1 Bài hát: <strong className="text-white">{top1TrackEntry?.item.name ?? '—'}</strong>
+                      </div>
                     </div>
-                  )}
-                  <div className="min-w-0 text-left space-y-1">
-                    <div className="text-[10px] font-bold uppercase tracking-widest" style={{ color: rangeTheme.accent }}>
-                      SPOTSTATS RECAP • {RANGE_LABELS[timeRange].toUpperCase()}
+                  </div>
+                  <div className="text-left sm:text-right shrink-0">
+                    <div className="text-[10px] uppercase tracking-wider text-zinc-400">Tổng thời gian</div>
+                    <div className="text-2xl font-black text-white tabular-nums">
+                      {totalMinutesNum > 0 ? `${totalMinutesNum.toLocaleString('vi-VN')} phút` : '—'}
                     </div>
-                    <div className="text-lg font-black text-white truncate">
-                      {user.display_name ?? user.id}
-                    </div>
-                    <div className="text-xs text-zinc-300 truncate">
-                      #1 Artist: <strong className="text-white">{top1ArtistEntry?.item.name ?? '—'}</strong>
+                    <div className="text-[11px] font-semibold" style={{ color: rangeTheme.secondary }}>
+                      {totalMinutesNum > 0 ? `≈ ${Math.round(totalMinutesNum / 60).toLocaleString('vi-VN')} giờ nghe` : ''}
                     </div>
                   </div>
                 </div>
 
-                {/* Body: Top 5 Artists & Songs + Top Genres + 4 Summary Tiles */}
-                <div className="p-5 space-y-4 bg-[#12141c]">
-                  <div className="grid grid-cols-2 gap-4 text-left">
-                    <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-2">
-                        Top 5 Artists
+                {/* Body: Top 5 Artists & Songs */}
+                <div className="p-6 space-y-5 bg-[#10121a]">
+                  <div className="grid sm:grid-cols-2 gap-4 text-left">
+                    <div className="p-4 rounded-2xl bg-white/[0.035] border border-white/[0.08] space-y-2.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                        Top 5 Nghệ Sĩ
                       </div>
-                      <ol className="space-y-1.5 text-xs font-extrabold" style={{ color: rangeTheme.accent }}>
+                      <ol className="space-y-2 text-sm font-extrabold" style={{ color: rangeTheme.accent }}>
                         {activeArtists.slice(0, 5).map((a, i) => (
-                          <li key={a.item.id} className="truncate">
-                            <span className="text-zinc-500 mr-1.5">{i + 1}.</span>
-                            {a.item.name}
+                          <li key={a.item.id} className="flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              <span className="text-zinc-500 mr-2">{i + 1}.</span>
+                              {a.item.name}
+                            </span>
+                            <span className="text-[11px] font-semibold text-zinc-400 shrink-0 tabular-nums">
+                              {formatMinutes(a.msPlayed)}
+                            </span>
                           </li>
                         ))}
                       </ol>
                     </div>
-                    <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-2">
-                        Top 5 Songs
+                    <div className="p-4 rounded-2xl bg-white/[0.035] border border-white/[0.08] space-y-2.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                        Top 5 Bài Hát
                       </div>
-                      <ol className="space-y-1.5 text-xs font-extrabold" style={{ color: rangeTheme.secondary }}>
+                      <ol className="space-y-2 text-sm font-extrabold" style={{ color: rangeTheme.secondary }}>
                         {activeTracks.slice(0, 5).map((t, i) => (
-                          <li key={t.item.id} className="truncate">
-                            <span className="text-zinc-500 mr-1.5">{i + 1}.</span>
-                            {t.item.name}
+                          <li key={t.item.id} className="flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              <span className="text-zinc-500 mr-2">{i + 1}.</span>
+                              {t.item.name}
+                            </span>
+                            <span className="text-[11px] font-semibold text-zinc-400 shrink-0 tabular-nums">
+                              {t.plays > 0 ? `${t.plays} lượt` : ''}
+                            </span>
                           </li>
                         ))}
                       </ol>
                     </div>
                   </div>
 
-                  {/* 4 Key Summary Stats */}
-                  <div className="grid grid-cols-4 gap-2 text-left">
-                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
-                      <div className="text-[9px] uppercase text-zinc-400">Phút nghe</div>
-                      <div className="text-sm font-black tabular-nums text-white">
-                        {totalMinutesNum > 0 ? totalMinutesNum.toLocaleString('vi-VN') : '—'}
+                  {/* Clean 2x2 Key Highlights Grid (no cramped text truncation) */}
+                  <div className="grid sm:grid-cols-2 gap-3 text-left">
+                    <div className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[10px] uppercase tracking-wider text-zinc-400">Gu thể loại #1</div>
+                        <div className="text-base font-black capitalize mt-0.5" style={{ color: rangeTheme.accent }}>
+                          {topGenres[0]?.name ?? 'Music'}
+                        </div>
+                      </div>
+                      <div className="text-right text-[11px] text-zinc-400">
+                        {topGenres.slice(1, 3).map((g) => g.name).join(' • ')}
                       </div>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
-                      <div className="text-[9px] uppercase text-zinc-400">Top Genre</div>
-                      <div className="text-xs font-black capitalize truncate" style={{ color: rangeTheme.accent }}>
-                        {topGenres[0]?.name ?? 'Music'}
+
+                    <div className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[10px] uppercase tracking-wider text-zinc-400">Hành vi Skip</div>
+                        <div className="text-base font-black tabular-nums text-amber-300 mt-0.5">
+                          {skipAndTempoSummary.recentSkipPct ?? skipAndTempoSummary.allTimeSkipPct ?? '—'}% (90d)
+                        </div>
+                      </div>
+                      <div className="text-right text-[11px] text-zinc-400">
+                        All-Time: {skipAndTempoSummary.allTimeSkipPct ?? '—'}%
                       </div>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
-                      <div className="text-[9px] uppercase text-zinc-400">Skip 90d</div>
-                      <div className="text-sm font-black tabular-nums text-amber-300">
-                        {skipAndTempoSummary.recentSkipPct ?? skipAndTempoSummary.allTimeSkipPct ?? '—'}%
+
+                    <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25">
+                      <div className="text-[10px] uppercase tracking-wider text-rose-300 font-bold">
+                        Best High Tempo Song
                       </div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
-                      <div className="text-[9px] uppercase text-zinc-400">High Tempo</div>
-                      <div className="text-[11px] font-black text-rose-300 truncate">
+                      <div className="text-sm font-black text-white mt-0.5 break-words">
                         {skipAndTempoSummary.topHighTempoList[0]?.track.name ?? '—'}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/25">
+                      <div className="text-[10px] uppercase tracking-wider text-indigo-300 font-bold">
+                        Best Chill Song
+                      </div>
+                      <div className="text-sm font-black text-white mt-0.5 break-words">
+                        {skipAndTempoSummary.topChillList[0]?.track.name ?? '—'}
                       </div>
                     </div>
                   </div>
