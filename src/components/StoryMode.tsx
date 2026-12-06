@@ -175,11 +175,11 @@ function ArtistFanCard({
     stat && stat.plays > 0 ? Math.round((stat.msPlayed / stat.plays / 60_000) * 10) / 10 : null;
 
   const cardSizeClass = compact
-    ? 'w-full min-h-[345px] rounded-2xl'
-    : 'w-[390px] min-h-[490px] mx-auto rounded-2xl';
+    ? 'w-full min-h-[395px] rounded-2xl'
+    : 'w-[420px] min-h-[530px] mx-auto rounded-2xl';
 
   return (
-    <div style={{ perspective: 1200 }} className={compact ? 'w-full' : 'w-[390px] mx-auto'}>
+    <div style={{ perspective: 1200 }} className={compact ? 'w-full' : 'w-[420px] mx-auto'}>
       <motion.div
         onClick={() => interactiveFlip && setFlipped((f) => !f)}
         animate={{ rotateY: flipped ? 180 : 0 }}
@@ -188,200 +188,183 @@ function ArtistFanCard({
         style={{ transformStyle: 'preserve-3d' }}
         className={`relative ${cardSizeClass} ${interactiveFlip ? 'cursor-pointer select-none' : ''}`}
       >
-        {/* FRONT: Rounded Glass-Theme Dossier Card */}
+        {/* FRONT: Editorial Swiss-Grid & Magazine Poster Card */}
         <div
           style={{
             backfaceVisibility: 'hidden',
-            borderColor: rank === 1 ? `${accentColor}88` : 'rgba(255,255,255,0.16)',
+            borderColor: rank === 1 ? `${accentColor}88` : 'rgba(255,255,255,0.18)',
+            background: `linear-gradient(160deg, ${accentColor}2e 0%, #131622 46%, #0d0f17 78%, ${secondaryColor}24 100%)`,
             boxShadow:
               rank === 1
-                ? `0 22px 55px rgba(0,0,0,0.6), 0 0 28px ${accentColor}26`
-                : '0 20px 45px rgba(0,0,0,0.55)',
+                ? `0 24px 60px rgba(0,0,0,0.65), 0 0 32px ${accentColor}28`
+                : '0 20px 50px rgba(0,0,0,0.58)',
           }}
-          className={`absolute inset-0 text-left overflow-hidden bg-zinc-950/90 border ${cardSizeClass} flex flex-col justify-between`}
+          className={`absolute inset-0 text-left overflow-hidden border ${cardSizeClass} flex flex-col justify-between text-white`}
         >
-          {/* Full-bleed portrait */}
-          {artist.images?.[0]?.url ? (
-            <img
-              src={artist.images[0].url}
-              alt={artist.name}
-              className="absolute inset-0 w-full h-full object-cover object-center opacity-85"
-            />
-          ) : (
-            <div
-              className="absolute inset-0 flex items-center justify-center"
-              style={{
-                background: `linear-gradient(135deg, ${accentColor}26, #111827, ${secondaryColor}26)`,
-              }}
-            >
-              <Crown className="w-12 h-12 text-white/30" />
-            </div>
-          )}
-
-          {/* Theme gradient overlay */}
-          <div
-            className="pointer-events-none absolute inset-0"
-            style={{
-              background: `linear-gradient(180deg, rgba(10,12,18,0.78) 0%, rgba(10,12,18,0.12) 40%, rgba(10,12,18,0.86) 74%, rgba(10,12,18,0.98) 100%)`,
-            }}
-          />
-
-          {/* Top Bar */}
-          <div className={`relative z-10 flex items-center justify-between gap-2 ${compact ? 'px-3 pt-3' : 'px-4 pt-4'}`}>
-            <span
-              className={`px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm border border-white/15 font-bold uppercase tracking-wider text-zinc-100 truncate ${
-                compact ? 'text-[9px]' : 'text-[10px]'
-              }`}
-            >
-              {roleTag}
-            </span>
-            <div className="flex items-center gap-1 shrink-0">
-              {interactiveFlip && (
-                <span className="p-1 rounded-full bg-black/50 border border-white/15 text-zinc-300" title="Bấm để lật thẻ">
-                  <RotateCw className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
+          {/* Top Editorial Masthead */}
+          <div className={`border-b border-white/15 flex items-start justify-between gap-2 ${compact ? 'p-3' : 'p-4'}`}>
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span
+                  className="px-2 py-0.5 rounded-full font-black text-black text-[9px]"
+                  style={{ backgroundColor: rank === 1 ? accentColor : '#e4e4e7' }}
+                >
+                  #{rankOrd}
                 </span>
-              )}
-              <span
-                className={`px-2 py-0.5 rounded-full font-black text-black ${compact ? 'text-[10px]' : 'text-xs'}`}
-                style={{ backgroundColor: rank === 1 ? accentColor : '#e4e4e7' }}
+                <span className="px-2 py-0.5 rounded-full border border-white/30 text-[9px] font-semibold text-white/90 truncate max-w-[95px]">
+                  {roleTag}
+                </span>
+                {typeof rankDelta === 'number' && rankDelta !== 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${
+                      rankDelta > 0
+                        ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                        : 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+                    }`}
+                  >
+                    {rankDelta > 0 ? `▲+${rankDelta}` : `▼${rankDelta}`}
+                  </span>
+                )}
+              </div>
+              <h3
+                className={`font-black tracking-tight leading-tight truncate text-white ${
+                  compact ? 'text-lg' : 'text-3xl'
+                }`}
               >
-                #{rankOrd}
+                {artist.name}
+              </h3>
+            </div>
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              <span
+                className={`font-black leading-none select-none ${compact ? 'text-xl' : 'text-3xl'}`}
+                style={{ color: accentColor }}
+                aria-hidden="true"
+              >
+                ✳
+              </span>
+              {interactiveFlip && (
+                <RotateCw className="w-3 h-3 text-white/55" />
+              )}
+            </div>
+          </div>
+
+          {/* Framed Portrait Area */}
+          <div className={`relative flex-1 min-h-0 overflow-hidden ${compact ? 'mx-3 my-2.5' : 'mx-4 my-3'} rounded-xl border border-white/15 bg-black/40`}>
+            {artist.images?.[0]?.url ? (
+              <img
+                src={artist.images[0].url}
+                alt={artist.name}
+                className="w-full h-full object-cover object-center"
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center">
+                <Crown className="w-10 h-10 text-white/30" />
+              </div>
+            )}
+            <div
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/80 to-transparent flex items-end px-2.5 pb-2"
+            >
+              <span className="text-[9px] font-mono uppercase tracking-widest text-white/80 truncate">
+                {badgeLabel}
               </span>
             </div>
           </div>
 
-          {/* Bottom Metadata */}
-          <div className={`relative z-10 mt-auto ${compact ? 'p-3 space-y-2' : 'p-5 space-y-3'}`}>
-            <div className="flex items-end justify-between gap-2">
-              <div className="min-w-0">
-                <div className={`font-semibold uppercase tracking-wider opacity-80 ${compact ? 'text-[8px]' : 'text-[10px]'}`} style={{ color: accentColor }}>
-                  {badgeLabel}
-                </div>
-                <h3
-                  className={`font-black tracking-tight leading-tight truncate text-white drop-shadow ${
-                    compact ? 'text-base' : 'text-3xl'
-                  }`}
-                >
-                  {artist.name}
-                </h3>
+          {/* Bottom Swiss-Grid Hairline Stats */}
+          <div className={`border-t border-white/15 grid grid-cols-3 divide-x divide-white/15 bg-black/25 ${compact ? 'text-[10px]' : 'text-xs'}`}>
+            <div className={compact ? 'px-2.5 py-2' : 'px-3.5 py-2.5'}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">Thời gian</div>
+              <div className="font-extrabold whitespace-nowrap">
+                {stat
+                  ? stat.msPlayed >= 3_600_000
+                    ? `${Math.round(stat.msPlayed / 3_600_000)}h`
+                    : `${Math.round(stat.msPlayed / 60_000)}p`
+                  : `#${rank}`}
               </div>
-              {typeof rankDelta === 'number' && rankDelta !== 0 && (
-                <span
-                  className={`px-2 py-0.5 rounded-full font-extrabold border shrink-0 ${
-                    compact ? 'text-[9px]' : 'text-[11px]'
-                  } ${
-                    rankDelta > 0
-                      ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
-                      : 'bg-rose-500/20 border-rose-400/40 text-rose-300'
-                  }`}
-                  title="Thay đổi thứ hạng so với mốc trước"
-                >
-                  {rankDelta > 0 ? `▲ +${rankDelta}` : `▼ ${rankDelta}`}
-                </span>
-              )}
             </div>
-
-            <div
-              className={`pt-2 border-t border-white/20 grid grid-cols-3 gap-1 text-white ${
-                compact ? 'text-[10px]' : 'text-xs'
-              }`}
-            >
-              <div>
-                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Thời gian</div>
-                <div className="font-extrabold whitespace-nowrap">
-                  {stat
-                    ? stat.msPlayed >= 3_600_000
-                      ? `${Math.round(stat.msPlayed / 3_600_000)}h`
-                      : `${Math.round(stat.msPlayed / 60_000)}p`
-                    : `#${rank}`}
-                </div>
+            <div className={compact ? 'px-2.5 py-2' : 'px-3.5 py-2.5'}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài</div>
+              <div className="font-extrabold whitespace-nowrap">
+                {stat?.uniqueTracksCount ? `${stat.uniqueTracksCount} bài` : '—'}
               </div>
-              <div>
-                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài</div>
-                <div className="font-extrabold whitespace-nowrap">
-                  {stat?.uniqueTracksCount ? `${stat.uniqueTracksCount} bài` : '—'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Lượt</div>
-                <div className="font-extrabold whitespace-nowrap">
-                  {stat ? `${stat.plays.toLocaleString('vi-VN')}` : '—'}
-                </div>
+            </div>
+            <div className={compact ? 'px-2.5 py-2' : 'px-3.5 py-2.5'}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">Lượt</div>
+              <div className="font-extrabold whitespace-nowrap">
+                {stat ? `${stat.plays.toLocaleString('vi-VN')}` : '—'}
               </div>
             </div>
           </div>
         </div>
 
-        {/* BACK: Rich Glass Dossier with 6 Stats + Top Song */}
+        {/* BACK: Editorial Swiss-Grid Dossier */}
         <div
           style={{
             backfaceVisibility: 'hidden',
             transform: 'rotateY(180deg)',
-            borderColor: `${accentColor}66`,
-            background: `linear-gradient(155deg, rgba(20,22,30,0.97), rgba(14,16,24,0.98) 65%, ${accentColor}1f)`,
+            borderColor: `${accentColor}77`,
+            background: `linear-gradient(155deg, rgba(19,22,34,0.98), rgba(13,15,23,0.98) 65%, ${accentColor}24)`,
           }}
-          className={`absolute inset-0 text-left overflow-hidden border shadow-[0_22px_55px_rgba(0,0,0,0.65)] ${
-            compact ? 'p-3' : 'p-5'
-          } ${cardSizeClass} flex flex-col justify-between text-white`}
+          className={`absolute inset-0 text-left overflow-hidden border shadow-[0_24px_60px_rgba(0,0,0,0.65)] ${cardSizeClass} flex flex-col justify-between text-white`}
         >
-          <div className="flex items-start justify-between gap-2 pb-2 border-b border-white/15">
+          <div className={`border-b border-white/15 flex items-start justify-between gap-2 ${compact ? 'p-3' : 'p-4'}`}>
             <div className="min-w-0">
               <div className="text-[9px] font-bold uppercase tracking-widest" style={{ color: accentColor }}>
                 #{rankOrd} • {roleTag}
               </div>
-              <h3 className={`font-black tracking-tight truncate ${compact ? 'text-sm' : 'text-2xl'}`}>
+              <h3 className={`font-black tracking-tight truncate ${compact ? 'text-base' : 'text-2xl'}`}>
                 {artist.name}
               </h3>
             </div>
             <RotateCw className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
           </div>
 
-          <div className={`grid grid-cols-2 ${compact ? 'gap-1.5 py-2' : 'gap-2.5 py-3'}`}>
-            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+          <div className="flex-1 grid grid-cols-2 divide-x divide-y divide-white/10">
+            <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex flex-col justify-center`}>
               <div className="text-[8px] uppercase tracking-wider text-zinc-400">Nghe từ</div>
-              <div className={`font-black text-white ${compact ? 'text-xs' : 'text-base'}`}>
+              <div className={`font-black text-white mt-0.5 ${compact ? 'text-xs' : 'text-base'}`}>
                 {formatShortDate(stat?.firstPlayedTs)}
               </div>
             </div>
-            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+            <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex flex-col justify-center`}>
               <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài đã nghe</div>
-              <div className={`font-black text-emerald-300 ${compact ? 'text-xs' : 'text-base'}`}>
+              <div className={`font-black text-emerald-300 mt-0.5 ${compact ? 'text-xs' : 'text-base'}`}>
                 {stat?.uniqueTracksCount ?? '—'}
               </div>
             </div>
-            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+            <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex flex-col justify-center`}>
               <div className="text-[8px] uppercase tracking-wider text-zinc-400">Ngày active</div>
-              <div className={`font-black text-cyan-300 ${compact ? 'text-xs' : 'text-base'}`}>
+              <div className={`font-black text-cyan-300 mt-0.5 ${compact ? 'text-xs' : 'text-base'}`}>
                 {stat?.activeDaysCount ?? '—'}
               </div>
             </div>
-            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+            <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex flex-col justify-center`}>
               <div className="text-[8px] uppercase tracking-wider text-zinc-400">Tổng lượt phát</div>
-              <div className={`font-black text-white ${compact ? 'text-xs' : 'text-base'}`}>
+              <div className={`font-black text-white mt-0.5 ${compact ? 'text-xs' : 'text-base'}`}>
                 {stat ? stat.plays.toLocaleString('vi-VN') : '—'}
               </div>
             </div>
-            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+            <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex flex-col justify-center`}>
               <div className="text-[8px] uppercase tracking-wider text-zinc-400">Tổng thời lượng</div>
-              <div className={`font-black ${compact ? 'text-xs' : 'text-base'}`} style={{ color: accentColor }}>
+              <div className={`font-black mt-0.5 ${compact ? 'text-xs' : 'text-base'}`} style={{ color: accentColor }}>
                 {stat ? formatMinutes(stat.msPlayed) : '—'}
               </div>
             </div>
-            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+            <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex flex-col justify-center`}>
               <div className="text-[8px] uppercase tracking-wider text-zinc-400">TB / lượt</div>
-              <div className={`font-black text-zinc-200 ${compact ? 'text-xs' : 'text-base'}`}>
+              <div className={`font-black text-zinc-200 mt-0.5 ${compact ? 'text-xs' : 'text-base'}`}>
                 {avgMins ? `${avgMins} phút` : '—'}
               </div>
             </div>
           </div>
 
           {topSongName ? (
-            <div className={`flex items-center gap-2.5 ${compact ? 'p-2' : 'p-2.5'} rounded-xl bg-white/[0.06] border border-white/15`}>
+            <div className={`border-t border-white/15 flex items-center gap-2.5 bg-black/30 ${compact ? 'p-2.5' : 'p-3.5'}`}>
               {topSongCover && (
                 <img
                   src={topSongCover}
                   alt={topSongName}
-                  className={`${compact ? 'w-8 h-8' : 'w-11 h-11'} rounded-lg object-cover shrink-0`}
+                  className={`${compact ? 'w-9 h-9' : 'w-11 h-11'} rounded-lg object-cover shrink-0`}
                 />
               )}
               <div className="min-w-0">
@@ -394,7 +377,9 @@ function ArtistFanCard({
               </div>
             </div>
           ) : (
-            <div className="text-[10px] text-zinc-400 text-center">Bấm để lật lại mặt trước</div>
+            <div className="border-t border-white/15 p-2.5 text-[10px] text-zinc-400 text-center">
+              Bấm để lật lại mặt trước
+            </div>
           )}
         </div>
       </motion.div>
@@ -1326,7 +1311,7 @@ export function StoryMode({
       </div>
 
       {/* Slide Content */}
-      <div className="relative z-30 my-auto py-3 max-w-6xl w-full mx-auto overflow-y-auto max-h-[calc(100vh-175px)]">
+      <div className="relative z-30 my-auto py-3 max-w-7xl w-full mx-auto overflow-y-auto max-h-[calc(100vh-175px)]">
         <AnimatePresence mode="wait">
           {/* 1. INTRO SLIDE (Unique per timeRange!) */}
           {activeSlideId === 'intro' && (
@@ -2024,7 +2009,7 @@ export function StoryMode({
                   )}
                 </div>
               ) : (
-                <div className="max-w-6xl mx-auto space-y-2.5">
+                <div className="max-w-7xl mx-auto space-y-2.5">
                   <div className="text-[11px] text-zinc-400 text-center">
                     Bấm vào từng thẻ nghệ sĩ để lật mặt sau xem chi tiết
                   </div>
