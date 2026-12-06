@@ -88,6 +88,14 @@ export interface HistoryStats {
     ts: string;
     tsMs: number;
   } | null;
+  allTimeFirstRecord?: {
+    trackName: string;
+    artistName: string;
+    albumName: string;
+    trackUri: string;
+    ts: string;
+    tsMs: number;
+  } | null;
   uniqueAlbums?: number;
 }
 

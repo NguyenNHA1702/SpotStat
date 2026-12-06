@@ -1372,25 +1372,30 @@ export function StoryMode({
               transition={{ duration: 0.25 }}
               className="max-w-xl mx-auto text-center space-y-5"
             >
-              {timeRange === 'all_time' && historyStats?.firstRecord ? (
-                <>
-                  <div className="text-xs font-bold uppercase tracking-[0.22em] text-amber-300">
-                    Khởi Nguyên Ngày Đầu • {new Date(historyStats.firstRecord.tsMs).toLocaleString('vi-VN')}
-                  </div>
-                  {topTracks.find((t) => t.uri === historyStats.firstRecord?.trackUri)?.album?.images?.[0]?.url && (
-                    <img
-                      src={topTracks.find((t) => t.uri === historyStats.firstRecord?.trackUri)?.album?.images?.[0]?.url}
-                      alt={historyStats.firstRecord.trackName}
-                      className="w-48 h-48 rounded-2xl object-cover mx-auto shadow-2xl border border-amber-300/30"
-                    />
-                  )}
-                  <h2 className="text-3xl sm:text-4xl font-black text-white chromatic-text">
-                    {historyStats.firstRecord.trackName}
-                  </h2>
-                  <p className="text-sm text-zinc-300">
-                    <strong className="text-amber-300">{historyStats.firstRecord.artistName}</strong> — ca khúc đầu tiên được ghi nhận mở đầu kho nhạc {yearlyHistory.length} năm của bạn.
-                  </p>
-                </>
+              {timeRange === 'all_time' && (historyStats?.allTimeFirstRecord ?? historyStats?.firstRecord) ? (
+                (() => {
+                  const originRec = (historyStats?.allTimeFirstRecord ?? historyStats?.firstRecord)!;
+                  return (
+                    <>
+                      <div className="text-xs font-bold uppercase tracking-[0.22em] text-amber-300">
+                        Khởi Nguyên Ngày Đầu • {new Date(originRec.tsMs).toLocaleString('vi-VN')}
+                      </div>
+                      {topTracks.find((t) => t.uri === originRec.trackUri)?.album?.images?.[0]?.url && (
+                        <img
+                          src={topTracks.find((t) => t.uri === originRec.trackUri)?.album?.images?.[0]?.url}
+                          alt={originRec.trackName}
+                          className="w-48 h-48 rounded-2xl object-cover mx-auto shadow-2xl border border-amber-300/30"
+                        />
+                      )}
+                      <h2 className="text-3xl sm:text-4xl font-black text-white chromatic-text">
+                        {originRec.trackName}
+                      </h2>
+                      <p className="text-sm text-zinc-300">
+                        <strong className="text-amber-300">{originRec.artistName}</strong> — ca khúc đầu tiên được ghi nhận mở đầu kho nhạc {yearlyHistory.length} năm của bạn.
+                      </p>
+                    </>
+                  );
+                })()
               ) : top1TrackEntry ? (
                 <>
                   <div className="text-xs font-bold uppercase tracking-[0.22em]" style={{ color: rangeTheme.accent }}>

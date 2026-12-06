@@ -106,6 +106,14 @@ export interface HistoryStats {
     ts: string;
     tsMs: number;
   } | null;
+  allTimeFirstRecord?: {
+    trackName: string;
+    artistName: string;
+    albumName: string;
+    trackUri: string;
+    ts: string;
+    tsMs: number;
+  } | null;
   uniqueAlbums?: number;
 }
 
@@ -576,6 +584,10 @@ export function computeHistoryStats(
 
   const curYear = new Date().getFullYear();
   const firstInYear = records.find((r) => new Date(r.tsMs).getFullYear() === curYear) ?? records[0] ?? null;
+  let earliestRec: HistoryRecord | null = records[0] ?? null;
+  for (const r of records) {
+    if (!earliestRec || r.tsMs < earliestRec.tsMs) earliestRec = r;
+  }
   const uniqueAlbumSet = new Set(records.map((r) => r.albumName).filter(Boolean));
 
   const artistRankHistory: Record<
@@ -753,6 +765,16 @@ export function computeHistoryStats(
           trackUri: firstInYear.trackUri,
           ts: firstInYear.ts,
           tsMs: firstInYear.tsMs,
+        }
+      : null,
+    allTimeFirstRecord: earliestRec
+      ? {
+          trackName: earliestRec.trackName,
+          artistName: earliestRec.artistName,
+          albumName: earliestRec.albumName,
+          trackUri: earliestRec.trackUri,
+          ts: earliestRec.ts,
+          tsMs: earliestRec.tsMs,
         }
       : null,
     uniqueAlbums: uniqueAlbumSet.size,
