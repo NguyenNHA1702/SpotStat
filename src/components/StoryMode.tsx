@@ -97,14 +97,6 @@ const THEME_GENRE_KEYWORDS: Record<string, string[]> = {
   'emerald-matrix': ['metal', 'rock', 'hard rock', 'punk', 'game', 'soundtrack'],
 };
 
-const CARD_PALETTES = [
-  'from-[#f4cf7e] via-[#7569e6] to-[#4eddb3]',
-  'from-[#1e1e24] via-[#262630] to-[#121216]',
-  'from-[#f5d58c] via-[#665dd4] to-[#43cea0]',
-  'from-[#191a22] via-[#222431] to-[#121216]',
-  'from-[#f7dc9c] via-[#796be3] to-[#57d8b5]',
-];
-
 const GENRE_COLORS = ['#ff4d8d', '#22d3ee', '#c9e265', '#a5a6f6', '#f59e0b', '#34d399'];
 
 function FourPointStar({ className = '' }: { className?: string }) {
@@ -156,6 +148,8 @@ function ArtistFanCard({
   topSongName,
   topSongCover,
   badgeLabel,
+  genreLabel,
+  rankDelta,
   compact = false,
   interactiveFlip = false,
 }: {
@@ -165,164 +159,208 @@ function ArtistFanCard({
   topSongName?: string;
   topSongCover?: string;
   badgeLabel: string;
+  genreLabel?: string;
+  rankDelta?: number | null;
   compact?: boolean;
   interactiveFlip?: boolean;
 }) {
   const [flipped, setFlipped] = useState(false);
-  const palette = CARD_PALETTES[(rank - 1) % CARD_PALETTES.length];
-  const isLightGrad = (rank - 1) % 2 === 0;
-  const rankOrd = rank === 1 ? '1ST' : rank === 2 ? '2ND' : rank === 3 ? '3RD' : `${rank}TH`;
+  const rankOrd = rank === 1 ? '01' : rank < 10 ? `0${rank}` : String(rank);
+  const tierColor =
+    rank === 1
+      ? '#34d399'
+      : rank === 2
+        ? '#22d3ee'
+        : rank === 3
+          ? '#a5a6f6'
+          : '#94a3b8';
+  const roleTag = (genreLabel || artist.genres?.[0] || 'ARTIST').toUpperCase();
+  const stars = rank === 1 ? '★★★★★★' : rank <= 3 ? '★★★★★' : '★★★★';
 
   const cardSizeClass = compact
-    ? 'w-full min-h-[240px] rounded-tl-[68px] rounded-tr-[18px] rounded-b-[16px]'
-    : 'w-[340px] min-h-[440px] mx-auto rounded-tl-[124px] rounded-tr-[26px] rounded-b-[22px]';
-
-  const renderBadgeStrip = () => (
-    <div
-      className={`absolute top-0 right-0 bottom-0 ${
-        compact ? 'w-7 py-2.5' : 'w-11 py-4'
-      } bg-white/15 border-l border-white/15 flex flex-col items-center justify-between ${
-        isLightGrad ? 'text-zinc-900' : 'text-zinc-200'
-      }`}
-    >
-      <div
-        className={`font-black tracking-tighter [writing-mode:vertical-rl] ${
-          compact ? 'text-[9px]' : 'text-xs'
-        }`}
-      >
-        {badgeLabel}
-      </div>
-      <div
-        className={`font-bold uppercase tracking-wider [writing-mode:vertical-rl] opacity-80 ${
-          compact ? 'text-[7px]' : 'text-[9px]'
-        }`}
-      >
-        {rankOrd} TOP ARTIST
-      </div>
-      <div className={`font-bold [writing-mode:vertical-rl] ${compact ? 'text-[7px]' : 'text-[9px]'}`}>
-        {stat ? `${Math.round(stat.msPlayed / 60_000)}m` : `#${rank}`}
-      </div>
-    </div>
-  );
+    ? 'w-full min-h-[268px]'
+    : 'w-[340px] min-h-[456px] mx-auto';
 
   return (
     <div style={{ perspective: 1200 }} className={compact ? 'w-full' : 'w-[340px] mx-auto'}>
       <motion.div
         onClick={() => interactiveFlip && setFlipped((f) => !f)}
         animate={{ rotateY: flipped ? 180 : 0 }}
-        whileHover={{ y: -3 }}
-        transition={{ type: 'spring', stiffness: 240, damping: 22 }}
+        whileHover={{ y: -4 }}
+        transition={{ type: 'spring', stiffness: 260, damping: 24 }}
         style={{ transformStyle: 'preserve-3d' }}
         className={`relative ${cardSizeClass} ${interactiveFlip ? 'cursor-pointer select-none' : ''}`}
       >
+        {/* FRONT: PRTS Tactical Operator Dossier */}
         <div
-          style={{ backfaceVisibility: 'hidden' }}
-          className={`absolute inset-0 text-left overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.55)] border border-white/15 bg-gradient-to-br ${palette} ${
-            compact ? 'p-3.5' : 'p-5'
-          } ${cardSizeClass} flex flex-col justify-between`}
+          style={{
+            backfaceVisibility: 'hidden',
+            borderColor: rank === 1 ? 'rgba(52,211,153,0.55)' : 'rgba(148,163,184,0.22)',
+          }}
+          className={`absolute inset-0 text-left overflow-hidden bg-[#0b101b] border shadow-[0_22px_55px_rgba(0,0,0,0.65)] ${cardSizeClass} flex flex-col justify-between`}
         >
+          {/* Full-bleed background portrait */}
+          {artist.images?.[0]?.url ? (
+            <img
+              src={artist.images[0].url}
+              alt={artist.name}
+              className="absolute inset-0 w-full h-full object-cover object-center opacity-85"
+            />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#0e1726] to-slate-950 flex items-center justify-center">
+              <Crown className="w-12 h-12 text-cyan-400/25" />
+            </div>
+          )}
+
+          {/* Subtle tactical scanline + dark bottom vignette */}
           <div
-            className="pointer-events-none absolute inset-0 opacity-20"
+            className="pointer-events-none absolute inset-0"
             style={{
-              backgroundImage: 'radial-gradient(rgba(255,255,255,0.45) 1px, transparent 1px)',
-              backgroundSize: '18px 18px',
+              background:
+                'linear-gradient(180deg, rgba(8,12,22,0.72) 0%, rgba(8,12,22,0.12) 38%, rgba(8,12,22,0.88) 76%, rgba(8,12,22,0.98) 100%)',
             }}
           />
-          {renderBadgeStrip()}
 
-          <div className={`${compact ? 'pr-7 pt-1' : 'pr-11 pt-2'} relative z-10 flex justify-center`}>
-            {artist.images?.[0]?.url ? (
-              <img
-                src={artist.images[0].url}
-                alt={artist.name}
-                className={`rounded-full object-cover ring-2 ring-white/45 shadow-xl ${
-                  compact ? 'w-24 h-24' : 'w-48 h-48'
-                }`}
+          {/* Top HUD Header */}
+          <div className={`relative z-10 flex items-center justify-between gap-2 border-b border-white/10 bg-black/45 backdrop-blur-[2px] ${compact ? 'px-2.5 py-1.5' : 'px-3.5 py-2'}`}>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-1.5 h-1.5 shrink-0"
+                style={{ backgroundColor: tierColor }}
               />
-            ) : (
-              <div
-                className={`rounded-full bg-black/40 flex items-center justify-center ${
-                  compact ? 'w-24 h-24' : 'w-48 h-48'
-                }`}
-              >
-                <Crown className="w-8 h-8 text-white/60" />
-              </div>
-            )}
+              <span className={`font-mono font-bold tracking-wider text-zinc-200 truncate ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
+                {roleTag}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className={`font-mono tracking-tighter ${compact ? 'text-[8px]' : 'text-[10px]'}`} style={{ color: tierColor }}>
+                {stars}
+              </span>
+              <span className={`font-mono font-black px-1.5 py-0.5 bg-white/10 text-white ${compact ? 'text-[9px]' : 'text-[10px]'}`}>
+                #{rankOrd}
+              </span>
+            </div>
           </div>
 
-          <div className={`${compact ? 'pr-7 space-y-2' : 'pr-11 space-y-3'} relative z-10 text-left`}>
-            <h3
-              className={`font-black tracking-tight leading-tight truncate text-white drop-shadow ${
-                compact ? 'text-base' : 'text-3xl'
-              }`}
-            >
-              {artist.name}
-            </h3>
+          {/* Subtle Top-Left Tactical Emblem */}
+          <div className={`relative z-10 ${compact ? 'px-2.5 pt-2' : 'px-3.5 pt-3'}`}>
+            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-black/55 border border-white/15 font-mono text-[9px] text-cyan-300 tracking-wider">
+              <span>// {badgeLabel}</span>
+            </div>
+          </div>
+
+          {/* Bottom Tactical Metadata Footer */}
+          <div className={`relative z-10 mt-auto ${compact ? 'p-2.5 space-y-1.5' : 'p-4 space-y-2.5'}`}>
+            <div className="flex items-end justify-between gap-2">
+              <div className="min-w-0">
+                <h3
+                  className={`font-black uppercase tracking-tight leading-none truncate text-white ${
+                    compact ? 'text-sm' : 'text-2xl'
+                  }`}
+                >
+                  {artist.name}
+                </h3>
+                <div className={`font-mono text-cyan-300/90 truncate mt-1 ${compact ? 'text-[8px]' : 'text-[10px]'}`}>
+                  ▲ SPOTSTATS // {roleTag}
+                </div>
+              </div>
+              {typeof rankDelta === 'number' && rankDelta !== 0 && (
+                <span
+                  className={`font-mono font-bold px-1.5 py-0.5 border shrink-0 ${
+                    compact ? 'text-[8px]' : 'text-[10px]'
+                  } ${
+                    rankDelta > 0
+                      ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                      : 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+                  }`}
+                  title="Thay đổi thứ hạng so với mốc trước"
+                >
+                  {rankDelta > 0 ? `▲ +${rankDelta}` : `▼ ${rankDelta}`}
+                </span>
+              )}
+            </div>
+
             <div
-              className={`pt-2 border-t border-white/30 grid grid-cols-2 gap-2 text-white ${
-                compact ? 'text-[10px]' : 'text-xs'
+              className={`pt-2 border-t border-white/15 grid grid-cols-3 gap-1.5 font-mono text-white ${
+                compact ? 'text-[9px]' : 'text-[11px]'
               }`}
             >
               <div>
-                <div className="text-[9px] uppercase tracking-wider opacity-75">Thời lượng</div>
-                <div className="font-extrabold">
-                  {stat ? formatMinutes(stat.msPlayed) : `#${rank} Top`}
+                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Thời lượng</div>
+                <div className="font-bold truncate">
+                  {stat ? formatMinutes(stat.msPlayed) : `#${rank}`}
                 </div>
               </div>
               <div>
-                <div className="text-[9px] uppercase tracking-wider opacity-75">Số bài</div>
-                <div className="font-extrabold">
-                  {stat?.uniqueTracksCount ? `${stat.uniqueTracksCount} bài` : `${stat?.plays ?? 0} lượt`}
+                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài</div>
+                <div className="font-bold truncate">
+                  {stat?.uniqueTracksCount ? `${stat.uniqueTracksCount} bài` : '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Lượt nghe</div>
+                <div className="font-bold truncate">
+                  {stat ? `${stat.plays.toLocaleString('vi-VN')}` : '—'}
                 </div>
               </div>
             </div>
           </div>
+
+          {/* Bottom Accent Line */}
+          <div className="relative z-10 h-0.5 w-full" style={{ backgroundColor: tierColor }} />
         </div>
 
+        {/* BACK: PRTS Detailed Dossier */}
         <div
-          style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}
-          className={`absolute inset-0 text-left overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.55)] border border-white/15 bg-gradient-to-br ${palette} p-5 ${cardSizeClass} flex flex-col justify-between text-white`}
+          style={{
+            backfaceVisibility: 'hidden',
+            transform: 'rotateY(180deg)',
+            borderColor: 'rgba(34,211,238,0.4)',
+          }}
+          className={`absolute inset-0 text-left overflow-hidden bg-[#0b101b] border shadow-[0_22px_55px_rgba(0,0,0,0.65)] p-4 ${cardSizeClass} flex flex-col justify-between text-white`}
         >
-          {renderBadgeStrip()}
-          <div className="pr-11 py-3 flex-1 flex flex-col justify-between relative z-10">
-            <div className="flex items-center justify-between gap-2 pt-4">
-              <h3 className="text-3xl font-black tracking-tight truncate">{artist.name}</h3>
-              <RotateCw className="w-4 h-4 opacity-75 shrink-0" />
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/15 font-mono">
+            <div className="min-w-0">
+              <div className="text-[9px] text-cyan-300 uppercase tracking-widest">// ARTIST DOSSIER</div>
+              <h3 className="text-xl font-black uppercase tracking-tight truncate">{artist.name}</h3>
             </div>
-
-            <div className="pt-4 border-t border-white/25 grid grid-cols-2 gap-4">
-              <div>
-                <div className="text-[10px] uppercase tracking-wider opacity-75">First Stream</div>
-                <div className="text-xl font-black">{formatShortDate(stat?.firstPlayedTs)}</div>
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-wider opacity-75">Tracks Played</div>
-                <div className="text-xl font-black">{stat?.uniqueTracksCount ?? '—'}</div>
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-wider opacity-75">Days Listened</div>
-                <div className="text-xl font-black">{stat?.activeDaysCount ?? '—'}</div>
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-wider opacity-75">Total Plays</div>
-                <div className="text-xl font-black">{stat?.plays ?? '—'}</div>
-              </div>
-            </div>
-
-            {topSongName ? (
-              <div className="flex items-center gap-3 pt-3 border-t border-white/20">
-                {topSongCover && (
-                  <img src={topSongCover} alt={topSongName} className="w-11 h-11 rounded object-cover shadow" />
-                )}
-                <div className="min-w-0">
-                  <div className="text-[9px] uppercase tracking-wider opacity-75">Top Song</div>
-                  <div className="text-sm font-bold truncate">{topSongName}</div>
-                </div>
-              </div>
-            ) : (
-              <div className="text-[11px] opacity-75">Bấm để lật lại mặt trước</div>
-            )}
+            <RotateCw className="w-4 h-4 text-cyan-300 shrink-0" />
           </div>
+
+          <div className="grid grid-cols-2 gap-3 py-3 font-mono">
+            <div className="p-2.5 bg-white/[0.04] border border-white/10">
+              <div className="text-[9px] uppercase tracking-wider text-zinc-400">First Stream</div>
+              <div className="text-base font-black text-white">{formatShortDate(stat?.firstPlayedTs)}</div>
+            </div>
+            <div className="p-2.5 bg-white/[0.04] border border-white/10">
+              <div className="text-[9px] uppercase tracking-wider text-zinc-400">Tracks Played</div>
+              <div className="text-base font-black text-emerald-300">{stat?.uniqueTracksCount ?? '—'}</div>
+            </div>
+            <div className="p-2.5 bg-white/[0.04] border border-white/10">
+              <div className="text-[9px] uppercase tracking-wider text-zinc-400">Days Listened</div>
+              <div className="text-base font-black text-cyan-300">{stat?.activeDaysCount ?? '—'}</div>
+            </div>
+            <div className="p-2.5 bg-white/[0.04] border border-white/10">
+              <div className="text-[9px] uppercase tracking-wider text-zinc-400">Total Plays</div>
+              <div className="text-base font-black text-white">{stat?.plays ?? '—'}</div>
+            </div>
+          </div>
+
+          {topSongName ? (
+            <div className="flex items-center gap-3 p-2.5 bg-white/[0.05] border border-white/15">
+              {topSongCover && (
+                <img src={topSongCover} alt={topSongName} className="w-11 h-11 object-cover shrink-0" />
+              )}
+              <div className="min-w-0">
+                <div className="text-[9px] font-mono uppercase tracking-wider text-cyan-300">Top Signature Track</div>
+                <div className="text-sm font-bold truncate">{topSongName}</div>
+              </div>
+            </div>
+          ) : (
+            <div className="text-[11px] font-mono text-zinc-400">Bấm để lật lại mặt trước</div>
+          )}
+
+          <div className="h-0.5 w-full mt-2" style={{ backgroundColor: tierColor }} />
         </div>
       </motion.div>
     </div>
@@ -1697,6 +1735,14 @@ export function StoryMode({
                   artist={top1ArtistEntry.item}
                   rank={1}
                   badgeLabel={RANGE_LABELS[timeRange].toUpperCase()}
+                  genreLabel={artistGenresMap[top1ArtistEntry.item.name.toLowerCase()]?.[0]}
+                  rankDelta={(() => {
+                    const hist = historyStats?.artistPeriodRankHistory?.[top1ArtistEntry.item.name.toLowerCase()];
+                    if (!hist || hist.length < 2) return null;
+                    const idx = hist.findIndex((p) => p.period === screenTimeRangeKey);
+                    if (idx < 0 || idx + 1 >= hist.length) return null;
+                    return hist[idx + 1].rank - hist[idx].rank;
+                  })()}
                   stat={{
                     msPlayed: top1ArtistEntry.msPlayed,
                     plays: top1ArtistEntry.plays,
@@ -1794,20 +1840,30 @@ export function StoryMode({
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                  {activeArtists.slice(0, 5).map((entry, idx) => (
-                    <ArtistFanCard
-                      key={entry.item.id}
-                      artist={entry.item}
-                      rank={idx + 1}
-                      badgeLabel={RANGE_LABELS[timeRange].toUpperCase()}
-                      stat={{
-                        msPlayed: entry.msPlayed,
-                        plays: entry.plays,
-                        uniqueTracksCount: entry.uniqueTracksCount,
-                      }}
-                      compact
-                    />
-                  ))}
+                  {activeArtists.slice(0, 5).map((entry, idx) => {
+                    const hist = historyStats?.artistPeriodRankHistory?.[entry.item.name.toLowerCase()];
+                    const pIdx = hist ? hist.findIndex((p) => p.period === screenTimeRangeKey) : -1;
+                    const rDelta =
+                      hist && pIdx >= 0 && pIdx + 1 < hist.length
+                        ? hist[pIdx + 1].rank - hist[pIdx].rank
+                        : null;
+                    return (
+                      <ArtistFanCard
+                        key={entry.item.id}
+                        artist={entry.item}
+                        rank={idx + 1}
+                        badgeLabel={RANGE_LABELS[timeRange].toUpperCase()}
+                        genreLabel={artistGenresMap[entry.item.name.toLowerCase()]?.[0]}
+                        rankDelta={rDelta}
+                        stat={{
+                          msPlayed: entry.msPlayed,
+                          plays: entry.plays,
+                          uniqueTracksCount: entry.uniqueTracksCount,
+                        }}
+                        compact
+                      />
+                    );
+                  })}
                 </div>
               )}
             </motion.div>
