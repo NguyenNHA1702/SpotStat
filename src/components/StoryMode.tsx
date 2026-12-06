@@ -21,7 +21,6 @@ import {
   Shuffle,
   SkipForward,
   Sparkles,
-  TrendingDown,
   TrendingUp,
   Zap,
 } from 'lucide-react';
@@ -503,7 +502,9 @@ type SlideId =
   | 'annual_champions'
   | 'genre_evolution'
   | 'artist_shifts'
-  | 'skip_and_tempo'
+  | 'skip_behavior'
+  | 'tempo_songs'
+  | 'most_tracks_artist'
   | 'poster';
 
 function getDeckForRange(range: TimeRange): SlideId[] {
@@ -517,7 +518,9 @@ function getDeckForRange(range: TimeRange): SlideId[] {
       'genres',
       'top1_artist',
       'top5_or_podium',
-      'skip_and_tempo',
+      'skip_behavior',
+      'tempo_songs',
+      'most_tracks_artist',
       'poster',
     ];
   }
@@ -531,7 +534,9 @@ function getDeckForRange(range: TimeRange): SlideId[] {
       'album_crate',
       'top5_or_podium',
       'circadian',
-      'skip_and_tempo',
+      'skip_behavior',
+      'tempo_songs',
+      'most_tracks_artist',
       'poster',
     ];
   }
@@ -547,7 +552,9 @@ function getDeckForRange(range: TimeRange): SlideId[] {
       'top1_artist',
       'artist_shifts',
       'circadian',
-      'skip_and_tempo',
+      'skip_behavior',
+      'tempo_songs',
+      'most_tracks_artist',
       'poster',
     ];
   }
@@ -562,7 +569,9 @@ function getDeckForRange(range: TimeRange): SlideId[] {
     'artist_shifts',
     'top_songs',
     'top5_or_podium',
-    'skip_and_tempo',
+    'skip_behavior',
+    'tempo_songs',
+    'most_tracks_artist',
     'poster',
   ];
 }
@@ -601,8 +610,14 @@ export function StoryMode({
     let sumSkipped = 0;
     let sumRecentPlays = 0;
     let sumRecentSkipped = 0;
-    let mostSkipped: { name: string; artist: string; pct: number; plays: number } | null = null;
-    let mostLoyal: { name: string; artist: string; pct: number; plays: number } | null = null;
+    const skipCandidates: Array<{
+      uri: string;
+      name: string;
+      artist: string;
+      pct: number;
+      plays: number;
+      skipped: number;
+    }> = [];
 
     for (const st of Object.values(historyStats?.trackStatsByKey ?? {})) {
       const k = st.uri || `${st.name.toLowerCase()}::${st.artist.toLowerCase()}`;
@@ -615,17 +630,24 @@ export function StoryMode({
 
       if (st.plays >= 6) {
         const pct = Math.round((st.skippedCount / st.plays) * 1000) / 10;
-        if (!mostSkipped || pct > mostSkipped.pct || (pct === mostSkipped.pct && st.plays > mostSkipped.plays)) {
-          mostSkipped = { name: st.name, artist: st.artist, pct, plays: st.plays };
-        }
-      }
-      if (st.plays >= 8) {
-        const pct = Math.round((st.skippedCount / st.plays) * 1000) / 10;
-        if (!mostLoyal || pct < mostLoyal.pct || (pct === mostLoyal.pct && st.plays > mostLoyal.plays)) {
-          mostLoyal = { name: st.name, artist: st.artist, pct, plays: st.plays };
-        }
+        skipCandidates.push({
+          uri: st.uri,
+          name: st.name,
+          artist: st.artist,
+          pct,
+          plays: st.plays,
+          skipped: st.skippedCount,
+        });
       }
     }
+
+    const topSkippedList = [...skipCandidates]
+      .sort((a, b) => b.pct - a.pct || b.plays - a.plays)
+      .slice(0, 3);
+    const topLoyalList = [...skipCandidates]
+      .filter((c) => c.plays >= 8)
+      .sort((a, b) => a.pct - b.pct || b.plays - a.plays)
+      .slice(0, 3);
 
     const allTimeSkipPct = sumPlays > 0 ? Math.round((sumSkipped / sumPlays) * 1000) / 10 : null;
     const recentSkipPct =
@@ -635,7 +657,7 @@ export function StoryMode({
         ? Math.round((recentSkipPct - allTimeSkipPct) * 10) / 10
         : null;
 
-    // 2) Best High Tempo & Best Chill Song from topTracks
+    // 2) Best High Tempo & Best Chill Songs from topTracks
     const mooded = topTracks.map((track) => {
       const uMeta = getTrackUserMeta(track, userMetaMap);
       const aEntry = audioCache[getTrackAudioKey(track)];
@@ -649,23 +671,32 @@ export function StoryMode({
       return { track, mood, skip };
     });
 
-    const bestHighTempo =
-      mooded.find((m) => m.mood.bucket === 'peak') ??
-      [...mooded].sort((a, b) => b.mood.energy - a.mood.energy)[0] ??
-      null;
-    const bestChill =
-      mooded.find((m) => m.mood.bucket === 'chill') ??
-      [...mooded].sort((a, b) => a.mood.energy - b.mood.energy)[0] ??
-      null;
+    const highTempoPool = mooded.filter((m) => m.mood.bucket === 'peak');
+    const topHighTempoList = (
+      highTempoPool.length > 0
+        ? highTempoPool
+        : [...mooded].sort((a, b) => b.mood.energy - a.mood.energy)
+    ).slice(0, 3);
+
+    const chillPool = mooded.filter((m) => m.mood.bucket === 'chill');
+    const topChillList = (
+      chillPool.length > 0
+        ? chillPool
+        : [...mooded].sort((a, b) => a.mood.energy - b.mood.energy)
+    ).slice(0, 3);
 
     return {
+      sumPlays,
+      sumSkipped,
+      sumRecentPlays,
+      sumRecentSkipped,
       allTimeSkipPct,
       recentSkipPct,
       skipDelta,
-      mostSkipped,
-      mostLoyal,
-      bestHighTempo,
-      bestChill,
+      topSkippedList,
+      topLoyalList,
+      topHighTempoList,
+      topChillList,
     };
   }, [historyStats, topTracks, artistGenresMap, audioCache, userMetaMap]);
 
@@ -2361,188 +2392,364 @@ export function StoryMode({
             </motion.div>
           )}
 
-          {/* 16B. SKIP BEHAVIOR & BEST HIGH TEMPO / CHILL SONG */}
-          {activeSlideId === 'skip_and_tempo' && (
+          {/* 16B. SLIDE 1: DETAILED SKIP BEHAVIOR */}
+          {activeSlideId === 'skip_behavior' && (
             <motion.div
-              key={`skip-tempo-${timeRange}`}
+              key={`skip-behavior-${timeRange}`}
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -18 }}
-              className="w-full max-w-4xl space-y-6"
+              className="w-full max-w-4xl space-y-5"
+            >
+              <div className="text-center space-y-1.5">
+                <div className="text-xs font-bold uppercase tracking-widest text-amber-300 flex items-center justify-center gap-1.5">
+                  <SkipForward className="w-3.5 h-3.5" />
+                  Phân tích Hành vi Skip
+                </div>
+                <h2 className="text-3xl font-black text-white chromatic-text">
+                  {skipAndTempoSummary.skipDelta !== null
+                    ? skipAndTempoSummary.skipDelta > 2
+                      ? `Gần đây bạn skip nhiều hơn (+${skipAndTempoSummary.skipDelta}%)`
+                      : skipAndTempoSummary.skipDelta < -2
+                        ? `Gần đây bạn ít skip hơn (${skipAndTempoSummary.skipDelta}%)`
+                        : 'Nhịp skip của bạn giữ mức ổn định'
+                    : 'Thống kê tỉ lệ Skip của bạn'}
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  All-Time: <strong className="text-white">{skipAndTempoSummary.allTimeSkipPct ?? '—'}%</strong> ({skipAndTempoSummary.sumSkipped.toLocaleString('vi-VN')}/{skipAndTempoSummary.sumPlays.toLocaleString('vi-VN')} lượt) • 90 ngày gần đây:{' '}
+                  <strong className="text-amber-300">{skipAndTempoSummary.recentSkipPct ?? '—'}%</strong> ({skipAndTempoSummary.sumRecentSkipped.toLocaleString('vi-VN')}/{skipAndTempoSummary.sumRecentPlays.toLocaleString('vi-VN')} lượt)
+                </p>
+              </div>
+
+              <div className="grid md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/25 space-y-2.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-rose-300">
+                    Top bài hay skip nhất (≥ 6 lượt)
+                  </div>
+                  {skipAndTempoSummary.topSkippedList.length > 0 ? (
+                    skipAndTempoSummary.topSkippedList.map((item, i) => (
+                      <div
+                        key={`${item.uri}-${i}`}
+                        className="p-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            #{i + 1} {item.name}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 truncate">
+                            {item.artist} • {item.skipped}/{item.plays} lần skip
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 text-[11px] font-black tabular-nums">
+                            {item.pct}%
+                          </span>
+                          {item.uri && (
+                            <button
+                              type="button"
+                              onClick={() => onPlayTrack(item.uri)}
+                              className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-xs text-zinc-400">Chưa có dữ liệu skip đủ lượt.</div>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-2.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                    Top bài nghe trọn vẹn nhất (≥ 8 lượt)
+                  </div>
+                  {skipAndTempoSummary.topLoyalList.length > 0 ? (
+                    skipAndTempoSummary.topLoyalList.map((item, i) => (
+                      <div
+                        key={`${item.uri}-${i}`}
+                        className="p-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            #{i + 1} {item.name}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 truncate">
+                            {item.artist} • {item.plays} lượt nghe
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[11px] font-black tabular-nums">
+                            {item.pct}% skip
+                          </span>
+                          {item.uri && (
+                            <button
+                              type="button"
+                              onClick={() => onPlayTrack(item.uri)}
+                              className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-xs text-zinc-400">Chưa có dữ liệu bài nghe trọn vẹn.</div>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {/* 16C. SLIDE 2: BEST HIGH TEMPO & BEST CHILL SONGS */}
+          {activeSlideId === 'tempo_songs' && (
+            <motion.div
+              key={`tempo-songs-${timeRange}`}
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -18 }}
+              className="w-full max-w-4xl space-y-5"
             >
               <div className="text-center space-y-1.5">
                 <div className="text-xs font-bold uppercase tracking-widest text-cyan-300">
-                  Skip Behavior & Tempo Highlights
+                  Hai Thái Cực Năng Lượng • {RANGE_LABELS[timeRange]}
                 </div>
                 <h2 className="text-3xl font-black text-white chromatic-text">
-                  Nhịp skip & hai thái cực High Tempo / Chill của bạn
+                  Best High Tempo & Best Chill Song
                 </h2>
               </div>
 
-              <div className="grid md:grid-cols-3 gap-4">
-                {/* Skip Tendency Card */}
-                <div className="p-5 rounded-2xl bg-white/[0.045] border border-white/10 space-y-3 flex flex-col justify-between">
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                      <SkipForward className="w-3.5 h-3.5" />
-                      Hành vi Skip
-                    </div>
-                    <div className="text-2xl font-black text-white tabular-nums">
-                      {skipAndTempoSummary.recentSkipPct !== null
-                        ? `${skipAndTempoSummary.recentSkipPct}% (90d)`
-                        : skipAndTempoSummary.allTimeSkipPct !== null
-                          ? `${skipAndTempoSummary.allTimeSkipPct}%`
-                          : '—'}
-                    </div>
-                    <div className="text-xs">
-                      {skipAndTempoSummary.skipDelta !== null ? (
-                        skipAndTempoSummary.skipDelta > 2 ? (
-                          <span className="text-rose-300 font-semibold inline-flex items-center gap-1">
-                            <TrendingUp className="w-3.5 h-3.5" />
-                            Bạn skip nhiều hơn (+{skipAndTempoSummary.skipDelta}% vs All-Time{' '}
-                            {skipAndTempoSummary.allTimeSkipPct}%)
-                          </span>
-                        ) : skipAndTempoSummary.skipDelta < -2 ? (
-                          <span className="text-emerald-300 font-semibold inline-flex items-center gap-1">
-                            <TrendingDown className="w-3.5 h-3.5" />
-                            Bạn ít skip hơn ({skipAndTempoSummary.skipDelta}% vs All-Time{' '}
-                            {skipAndTempoSummary.allTimeSkipPct}%)
-                          </span>
-                        ) : (
-                          <span className="text-zinc-300">
-                            Ổn định so với All-Time ({skipAndTempoSummary.allTimeSkipPct}%)
-                          </span>
-                        )
-                      ) : (
-                        <span className="text-zinc-400">Import lịch sử để so sánh xu hướng skip</span>
-                      )}
-                    </div>
+              <div className="grid md:grid-cols-2 gap-4">
+                {/* High Tempo Column */}
+                <div className="p-5 rounded-2xl bg-gradient-to-br from-rose-500/15 via-black/45 to-amber-500/10 border border-rose-400/30 space-y-3">
+                  <div className="text-xs font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
+                    <Flame className="w-4 h-4" />
+                    Best High Tempo Songs
                   </div>
-
-                  <div className="space-y-2 pt-2 border-t border-white/10 text-xs">
-                    {skipAndTempoSummary.mostSkipped && (
-                      <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/20">
-                        <div className="text-[10px] text-rose-300 font-bold uppercase">
-                          Hay skip nhất
+                  {skipAndTempoSummary.topHighTempoList.length > 0 ? (
+                    <div className="space-y-2.5">
+                      {skipAndTempoSummary.topHighTempoList.map(({ track, mood }, i) => (
+                        <div
+                          key={`${track.uri}-${i}`}
+                          className={`p-2.5 rounded-xl border flex items-center gap-3 ${
+                            i === 0
+                              ? 'bg-rose-500/15 border-rose-400/40'
+                              : 'bg-black/35 border-white/10'
+                          }`}
+                        >
+                          {track.album?.images?.[0]?.url && (
+                            <img
+                              src={track.album.images[0].url}
+                              alt={track.name}
+                              className={`${i === 0 ? 'w-14 h-14' : 'w-10 h-10'} rounded-lg object-cover shrink-0`}
+                            />
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-black text-white truncate">
+                              #{i + 1} {track.name}
+                            </div>
+                            <div className="text-[10px] text-zinc-300 truncate">
+                              {(track.artists ?? []).map((a) => a.name).join(', ')}
+                            </div>
+                            <div className="flex flex-wrap gap-1 mt-1 text-[10px]">
+                              <span className="px-1.5 py-0.2 rounded bg-rose-500/25 text-rose-200 font-bold">
+                                Năng lượng {mood.energy}/100
+                              </span>
+                              {mood.bpm && (
+                                <span className="px-1.5 py-0.2 rounded bg-white/10 text-zinc-200">
+                                  {mood.bpm} BPM
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onPlayTrack(track.uri)}
+                            className="p-2 rounded-full bg-rose-400 text-black hover:brightness-110 cursor-pointer shrink-0"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          </button>
                         </div>
-                        <div className="font-semibold text-white truncate">
-                          {skipAndTempoSummary.mostSkipped.name}
-                        </div>
-                        <div className="text-[10px] text-zinc-400">
-                          {skipAndTempoSummary.mostSkipped.pct}% skip ({skipAndTempoSummary.mostSkipped.plays} lượt)
-                        </div>
-                      </div>
-                    )}
-                    {skipAndTempoSummary.mostLoyal && (
-                      <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-                        <div className="text-[10px] text-emerald-300 font-bold uppercase">
-                          Nghe trọn vẹn nhất
-                        </div>
-                        <div className="font-semibold text-white truncate">
-                          {skipAndTempoSummary.mostLoyal.name}
-                        </div>
-                        <div className="text-[10px] text-zinc-400">
-                          Chỉ {skipAndTempoSummary.mostLoyal.pct}% skip ({skipAndTempoSummary.mostLoyal.plays} lượt)
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-zinc-400">Chưa có dữ liệu bài High Tempo.</div>
+                  )}
                 </div>
 
-                {/* Best High Tempo Song */}
-                {skipAndTempoSummary.bestHighTempo && (
-                  <div className="p-5 rounded-2xl bg-gradient-to-br from-rose-500/15 via-black/40 to-amber-500/10 border border-rose-400/30 space-y-3 flex flex-col justify-between">
-                    <div className="space-y-2.5">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
-                        <Flame className="w-3.5 h-3.5" />
-                        Best High Tempo Song
-                      </div>
-                      {skipAndTempoSummary.bestHighTempo.track.album?.images?.[0]?.url && (
-                        <img
-                          src={skipAndTempoSummary.bestHighTempo.track.album.images[0].url}
-                          alt={skipAndTempoSummary.bestHighTempo.track.name}
-                          className="w-24 h-24 rounded-xl object-cover shadow-lg"
-                        />
-                      )}
-                      <div>
-                        <div className="text-base font-black text-white leading-snug line-clamp-2">
-                          {skipAndTempoSummary.bestHighTempo.track.name}
-                        </div>
-                        <div className="text-xs text-zinc-300 truncate">
-                          {(skipAndTempoSummary.bestHighTempo.track.artists ?? [])
-                            .map((a) => a.name)
-                            .join(', ')}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5 text-[10px]">
-                        <span className="px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-200 font-bold">
-                          Năng lượng {skipAndTempoSummary.bestHighTempo.mood.energy}/100
-                        </span>
-                        {skipAndTempoSummary.bestHighTempo.mood.bpm && (
-                          <span className="px-2 py-0.5 rounded-full bg-white/10 text-zinc-200 font-semibold">
-                            {skipAndTempoSummary.bestHighTempo.mood.bpm} BPM
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onPlayTrack(skipAndTempoSummary.bestHighTempo!.track.uri)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full bg-rose-400 text-black text-xs font-bold hover:brightness-110 cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      Phát bài bùng nổ
-                    </button>
+                {/* Chill Column */}
+                <div className="p-5 rounded-2xl bg-gradient-to-br from-indigo-500/15 via-black/45 to-cyan-500/10 border border-indigo-400/30 space-y-3">
+                  <div className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                    <Moon className="w-4 h-4" />
+                    Best Chill Songs
                   </div>
-                )}
-
-                {/* Best Chill Song */}
-                {skipAndTempoSummary.bestChill && (
-                  <div className="p-5 rounded-2xl bg-gradient-to-br from-indigo-500/15 via-black/40 to-cyan-500/10 border border-indigo-400/30 space-y-3 flex flex-col justify-between">
+                  {skipAndTempoSummary.topChillList.length > 0 ? (
                     <div className="space-y-2.5">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
-                        <Moon className="w-3.5 h-3.5" />
-                        Best Chill Song
-                      </div>
-                      {skipAndTempoSummary.bestChill.track.album?.images?.[0]?.url && (
-                        <img
-                          src={skipAndTempoSummary.bestChill.track.album.images[0].url}
-                          alt={skipAndTempoSummary.bestChill.track.name}
-                          className="w-24 h-24 rounded-xl object-cover shadow-lg"
-                        />
-                      )}
-                      <div>
-                        <div className="text-base font-black text-white leading-snug line-clamp-2">
-                          {skipAndTempoSummary.bestChill.track.name}
+                      {skipAndTempoSummary.topChillList.map(({ track, mood }, i) => (
+                        <div
+                          key={`${track.uri}-${i}`}
+                          className={`p-2.5 rounded-xl border flex items-center gap-3 ${
+                            i === 0
+                              ? 'bg-indigo-500/15 border-indigo-400/40'
+                              : 'bg-black/35 border-white/10'
+                          }`}
+                        >
+                          {track.album?.images?.[0]?.url && (
+                            <img
+                              src={track.album.images[0].url}
+                              alt={track.name}
+                              className={`${i === 0 ? 'w-14 h-14' : 'w-10 h-10'} rounded-lg object-cover shrink-0`}
+                            />
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-black text-white truncate">
+                              #{i + 1} {track.name}
+                            </div>
+                            <div className="text-[10px] text-zinc-300 truncate">
+                              {(track.artists ?? []).map((a) => a.name).join(', ')}
+                            </div>
+                            <div className="flex flex-wrap gap-1 mt-1 text-[10px]">
+                              <span className="px-1.5 py-0.2 rounded bg-indigo-500/25 text-indigo-200 font-bold">
+                                Năng lượng {mood.energy}/100
+                              </span>
+                              {mood.bpm && (
+                                <span className="px-1.5 py-0.2 rounded bg-white/10 text-zinc-200">
+                                  {mood.bpm} BPM
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onPlayTrack(track.uri)}
+                            className="p-2 rounded-full bg-indigo-400 text-black hover:brightness-110 cursor-pointer shrink-0"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          </button>
                         </div>
-                        <div className="text-xs text-zinc-300 truncate">
-                          {(skipAndTempoSummary.bestChill.track.artists ?? [])
-                            .map((a) => a.name)
-                            .join(', ')}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5 text-[10px]">
-                        <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 font-bold">
-                          Năng lượng {skipAndTempoSummary.bestChill.mood.energy}/100
-                        </span>
-                        {skipAndTempoSummary.bestChill.mood.bpm && (
-                          <span className="px-2 py-0.5 rounded-full bg-white/10 text-zinc-200 font-semibold">
-                            {skipAndTempoSummary.bestChill.mood.bpm} BPM
-                          </span>
-                        )}
-                      </div>
+                      ))}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onPlayTrack(skipAndTempoSummary.bestChill!.track.uri)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full bg-indigo-400 text-black text-xs font-bold hover:brightness-110 cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      Phát bài chill
-                    </button>
-                  </div>
-                )}
+                  ) : (
+                    <div className="text-xs text-zinc-400">Chưa có dữ liệu bài Chill.</div>
+                  )}
+                </div>
               </div>
+            </motion.div>
+          )}
+
+          {/* 16D. SLIDE 3: ARTIST WITH MOST UNIQUE TRACKS EXPLORED */}
+          {activeSlideId === 'most_tracks_artist' && (
+            <motion.div
+              key={`most-tracks-artist-${timeRange}`}
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -18 }}
+              className="w-full max-w-4xl space-y-5"
+            >
+              {(() => {
+                const rawPool =
+                  rangeScreenTime?.topArtists && rangeScreenTime.topArtists.length > 0
+                    ? rangeScreenTime.topArtists.map((a) => ({
+                        name: a.name,
+                        uniqueTracks: a.uniqueTracksCount ?? 0,
+                        msPlayed: a.msPlayed,
+                        plays: a.plays,
+                      }))
+                    : (historyStats?.topArtists ?? []).map((a) => ({
+                        name: a.name,
+                        uniqueTracks: a.uniqueTracksCount ?? 0,
+                        msPlayed: a.msPlayed,
+                        plays: a.plays,
+                      }));
+
+                const ranked = [...rawPool]
+                  .filter((a) => a.uniqueTracks > 0)
+                  .sort((a, b) => b.uniqueTracks - a.uniqueTracks || b.msPlayed - a.msPlayed)
+                  .slice(0, 5);
+
+                const leader = ranked[0];
+                const leaderImg = leader
+                  ? topArtists.find((ta) => ta.name.toLowerCase() === leader.name.toLowerCase())
+                      ?.images?.[0]?.url ?? artistImagesCache[leader.name.toLowerCase()]
+                  : undefined;
+
+                return (
+                  <>
+                    <div className="text-center space-y-1.5">
+                      <div className="text-xs font-bold uppercase tracking-widest text-emerald-300">
+                        Khám phá Sâu nhất • {RANGE_LABELS[timeRange]}
+                      </div>
+                      <h2 className="text-3xl font-black text-white chromatic-text">
+                        Nghệ sĩ bạn nghe nhiều bài nhất
+                      </h2>
+                    </div>
+
+                    {leader ? (
+                      <div className="grid md:grid-cols-12 gap-4 items-stretch">
+                        <div className="md:col-span-5 p-5 rounded-2xl bg-gradient-to-br from-emerald-500/20 via-black/45 to-cyan-500/15 border border-emerald-400/35 flex flex-col items-center justify-center text-center space-y-3">
+                          {leaderImg ? (
+                            <img
+                              src={leaderImg}
+                              alt={leader.name}
+                              className="w-28 h-28 rounded-full object-cover shadow-2xl ring-2 ring-emerald-400/50"
+                            />
+                          ) : (
+                            <div className="w-28 h-28 rounded-full bg-emerald-500/20 flex items-center justify-center text-3xl font-black text-emerald-300">
+                              {leader.name.slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <div>
+                            <div className="text-[10px] font-bold uppercase tracking-widest text-emerald-300">
+                              #1 Đa dạng bài hát nhất
+                            </div>
+                            <div className="text-2xl font-black text-white mt-0.5">{leader.name}</div>
+                          </div>
+                          <div className="px-4 py-1.5 rounded-full bg-emerald-400 text-black text-sm font-black tabular-nums">
+                            {leader.uniqueTracks} bài khác nhau
+                          </div>
+                          <div className="text-xs text-zinc-300">
+                            {formatMinutes(leader.msPlayed)} • {leader.plays.toLocaleString('vi-VN')} lượt phát
+                          </div>
+                        </div>
+
+                        <div className="md:col-span-7 p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-2.5 flex flex-col justify-center">
+                          <div className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                            Top 5 nghệ sĩ theo số bài đã nghe
+                          </div>
+                          {ranked.map((item, idx) => {
+                            const maxTr = Math.max(1, leader.uniqueTracks);
+                            const pct = Math.max(12, Math.round((item.uniqueTracks / maxTr) * 100));
+                            return (
+                              <div key={item.name} className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-semibold text-white truncate">
+                                    #{idx + 1} {item.name}
+                                  </span>
+                                  <span className="text-emerald-300 font-bold tabular-nums shrink-0">
+                                    {item.uniqueTracks} bài • {formatMinutes(item.msPlayed)}
+                                  </span>
+                                </div>
+                                <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-center text-sm text-zinc-400">
+                        Chưa có dữ liệu lịch sử để thống kê số bài theo nghệ sĩ.
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </motion.div>
           )}
 
