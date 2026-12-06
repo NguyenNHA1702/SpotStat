@@ -29,7 +29,7 @@ import type { SpotifyArtistItem, SpotifyTrackItem, TimeRange } from '../types/re
 import type { SpotifyUser } from '../types/spotify';
 import { formatMinutes, formatShortDate } from '../lib/statFormat';
 import { estimateTrackMood, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
-import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
+import { analyzeSingleTrackAudio, getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
 import { getTrackUserMeta, useTrackUserMetaMap } from '../lib/userTrackMeta';
 import { ExplosionBurst } from './ExplosionBurst';
 
@@ -150,6 +150,8 @@ function ArtistFanCard({
   badgeLabel,
   genreLabel,
   rankDelta,
+  accentColor = '#22d3ee',
+  secondaryColor = '#ff4d8d',
   compact = false,
   interactiveFlip = false,
 }: {
@@ -161,28 +163,23 @@ function ArtistFanCard({
   badgeLabel: string;
   genreLabel?: string;
   rankDelta?: number | null;
+  accentColor?: string;
+  secondaryColor?: string;
   compact?: boolean;
   interactiveFlip?: boolean;
 }) {
   const [flipped, setFlipped] = useState(false);
-  const rankOrd = rank === 1 ? '01' : rank < 10 ? `0${rank}` : String(rank);
-  const tierColor =
-    rank === 1
-      ? '#34d399'
-      : rank === 2
-        ? '#22d3ee'
-        : rank === 3
-          ? '#a5a6f6'
-          : '#94a3b8';
+  const rankOrd = rank < 10 ? `0${rank}` : String(rank);
   const roleTag = (genreLabel || artist.genres?.[0] || 'ARTIST').toUpperCase();
-  const stars = rank === 1 ? '★★★★★★' : rank <= 3 ? '★★★★★' : '★★★★';
+  const avgMins =
+    stat && stat.plays > 0 ? Math.round((stat.msPlayed / stat.plays / 60_000) * 10) / 10 : null;
 
   const cardSizeClass = compact
-    ? 'w-full min-h-[268px]'
-    : 'w-[340px] min-h-[456px] mx-auto';
+    ? 'w-full min-h-[305px] rounded-2xl'
+    : 'w-[370px] min-h-[470px] mx-auto rounded-2xl';
 
   return (
-    <div style={{ perspective: 1200 }} className={compact ? 'w-full' : 'w-[340px] mx-auto'}>
+    <div style={{ perspective: 1200 }} className={compact ? 'w-full' : 'w-[370px] mx-auto'}>
       <motion.div
         onClick={() => interactiveFlip && setFlipped((f) => !f)}
         animate={{ rotateY: flipped ? 180 : 0 }}
@@ -191,15 +188,19 @@ function ArtistFanCard({
         style={{ transformStyle: 'preserve-3d' }}
         className={`relative ${cardSizeClass} ${interactiveFlip ? 'cursor-pointer select-none' : ''}`}
       >
-        {/* FRONT: PRTS Tactical Operator Dossier */}
+        {/* FRONT: Rounded Glass-Theme Dossier Card */}
         <div
           style={{
             backfaceVisibility: 'hidden',
-            borderColor: rank === 1 ? 'rgba(52,211,153,0.55)' : 'rgba(148,163,184,0.22)',
+            borderColor: rank === 1 ? `${accentColor}88` : 'rgba(255,255,255,0.16)',
+            boxShadow:
+              rank === 1
+                ? `0 22px 55px rgba(0,0,0,0.6), 0 0 28px ${accentColor}26`
+                : '0 20px 45px rgba(0,0,0,0.55)',
           }}
-          className={`absolute inset-0 text-left overflow-hidden bg-[#0b101b] border shadow-[0_22px_55px_rgba(0,0,0,0.65)] ${cardSizeClass} flex flex-col justify-between`}
+          className={`absolute inset-0 text-left overflow-hidden bg-zinc-950/90 border ${cardSizeClass} flex flex-col justify-between`}
         >
-          {/* Full-bleed background portrait */}
+          {/* Full-bleed portrait */}
           {artist.images?.[0]?.url ? (
             <img
               src={artist.images[0].url}
@@ -207,67 +208,67 @@ function ArtistFanCard({
               className="absolute inset-0 w-full h-full object-cover object-center opacity-85"
             />
           ) : (
-            <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#0e1726] to-slate-950 flex items-center justify-center">
-              <Crown className="w-12 h-12 text-cyan-400/25" />
+            <div
+              className="absolute inset-0 flex items-center justify-center"
+              style={{
+                background: `linear-gradient(135deg, ${accentColor}26, #111827, ${secondaryColor}26)`,
+              }}
+            >
+              <Crown className="w-12 h-12 text-white/30" />
             </div>
           )}
 
-          {/* Subtle tactical scanline + dark bottom vignette */}
+          {/* Theme gradient overlay */}
           <div
             className="pointer-events-none absolute inset-0"
             style={{
-              background:
-                'linear-gradient(180deg, rgba(8,12,22,0.72) 0%, rgba(8,12,22,0.12) 38%, rgba(8,12,22,0.88) 76%, rgba(8,12,22,0.98) 100%)',
+              background: `linear-gradient(180deg, rgba(10,12,18,0.78) 0%, rgba(10,12,18,0.12) 40%, rgba(10,12,18,0.86) 74%, rgba(10,12,18,0.98) 100%)`,
             }}
           />
 
-          {/* Top HUD Header */}
-          <div className={`relative z-10 flex items-center justify-between gap-2 border-b border-white/10 bg-black/45 backdrop-blur-[2px] ${compact ? 'px-2.5 py-1.5' : 'px-3.5 py-2'}`}>
-            <div className="flex items-center gap-1.5 min-w-0">
+          {/* Top Bar */}
+          <div className={`relative z-10 flex items-center justify-between gap-2 ${compact ? 'px-3 pt-3' : 'px-4 pt-4'}`}>
+            <span
+              className={`px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm border border-white/15 font-bold uppercase tracking-wider text-zinc-100 truncate ${
+                compact ? 'text-[9px]' : 'text-[10px]'
+              }`}
+            >
+              {roleTag}
+            </span>
+            <div className="flex items-center gap-1 shrink-0">
+              {interactiveFlip && (
+                <span className="p-1 rounded-full bg-black/50 border border-white/15 text-zinc-300" title="Bấm để lật thẻ">
+                  <RotateCw className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
+                </span>
+              )}
               <span
-                className="w-1.5 h-1.5 shrink-0"
-                style={{ backgroundColor: tierColor }}
-              />
-              <span className={`font-mono font-bold tracking-wider text-zinc-200 truncate ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
-                {roleTag}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span className={`font-mono tracking-tighter ${compact ? 'text-[8px]' : 'text-[10px]'}`} style={{ color: tierColor }}>
-                {stars}
-              </span>
-              <span className={`font-mono font-black px-1.5 py-0.5 bg-white/10 text-white ${compact ? 'text-[9px]' : 'text-[10px]'}`}>
+                className={`px-2 py-0.5 rounded-full font-black text-black ${compact ? 'text-[10px]' : 'text-xs'}`}
+                style={{ backgroundColor: rank === 1 ? accentColor : '#e4e4e7' }}
+              >
                 #{rankOrd}
               </span>
             </div>
           </div>
 
-          {/* Subtle Top-Left Tactical Emblem */}
-          <div className={`relative z-10 ${compact ? 'px-2.5 pt-2' : 'px-3.5 pt-3'}`}>
-            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-black/55 border border-white/15 font-mono text-[9px] text-cyan-300 tracking-wider">
-              <span>// {badgeLabel}</span>
-            </div>
-          </div>
-
-          {/* Bottom Tactical Metadata Footer */}
-          <div className={`relative z-10 mt-auto ${compact ? 'p-2.5 space-y-1.5' : 'p-4 space-y-2.5'}`}>
+          {/* Bottom Metadata */}
+          <div className={`relative z-10 mt-auto ${compact ? 'p-3 space-y-2' : 'p-5 space-y-3'}`}>
             <div className="flex items-end justify-between gap-2">
               <div className="min-w-0">
+                <div className={`font-semibold uppercase tracking-wider opacity-80 ${compact ? 'text-[8px]' : 'text-[10px]'}`} style={{ color: accentColor }}>
+                  {badgeLabel}
+                </div>
                 <h3
-                  className={`font-black uppercase tracking-tight leading-none truncate text-white ${
-                    compact ? 'text-sm' : 'text-2xl'
+                  className={`font-black tracking-tight leading-tight truncate text-white drop-shadow ${
+                    compact ? 'text-base' : 'text-3xl'
                   }`}
                 >
                   {artist.name}
                 </h3>
-                <div className={`font-mono text-cyan-300/90 truncate mt-1 ${compact ? 'text-[8px]' : 'text-[10px]'}`}>
-                  ▲ SPOTSTATS // {roleTag}
-                </div>
               </div>
               {typeof rankDelta === 'number' && rankDelta !== 0 && (
                 <span
-                  className={`font-mono font-bold px-1.5 py-0.5 border shrink-0 ${
-                    compact ? 'text-[8px]' : 'text-[10px]'
+                  className={`px-2 py-0.5 rounded-full font-extrabold border shrink-0 ${
+                    compact ? 'text-[9px]' : 'text-[11px]'
                   } ${
                     rankDelta > 0
                       ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
@@ -281,86 +282,116 @@ function ArtistFanCard({
             </div>
 
             <div
-              className={`pt-2 border-t border-white/15 grid grid-cols-3 gap-1.5 font-mono text-white ${
-                compact ? 'text-[9px]' : 'text-[11px]'
+              className={`pt-2 border-t border-white/20 grid grid-cols-3 gap-1.5 text-white ${
+                compact ? 'text-[10px]' : 'text-xs'
               }`}
             >
               <div>
                 <div className="text-[8px] uppercase tracking-wider text-zinc-400">Thời lượng</div>
-                <div className="font-bold truncate">
+                <div className="font-extrabold truncate">
                   {stat ? formatMinutes(stat.msPlayed) : `#${rank}`}
                 </div>
               </div>
               <div>
                 <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài</div>
-                <div className="font-bold truncate">
+                <div className="font-extrabold truncate">
                   {stat?.uniqueTracksCount ? `${stat.uniqueTracksCount} bài` : '—'}
                 </div>
               </div>
               <div>
                 <div className="text-[8px] uppercase tracking-wider text-zinc-400">Lượt nghe</div>
-                <div className="font-bold truncate">
+                <div className="font-extrabold truncate">
                   {stat ? `${stat.plays.toLocaleString('vi-VN')}` : '—'}
                 </div>
               </div>
             </div>
           </div>
-
-          {/* Bottom Accent Line */}
-          <div className="relative z-10 h-0.5 w-full" style={{ backgroundColor: tierColor }} />
         </div>
 
-        {/* BACK: PRTS Detailed Dossier */}
+        {/* BACK: Rich Glass Dossier with 6 Stats + Top Song */}
         <div
           style={{
             backfaceVisibility: 'hidden',
             transform: 'rotateY(180deg)',
-            borderColor: 'rgba(34,211,238,0.4)',
+            borderColor: `${accentColor}66`,
+            background: `linear-gradient(155deg, rgba(20,22,30,0.97), rgba(14,16,24,0.98) 65%, ${accentColor}1f)`,
           }}
-          className={`absolute inset-0 text-left overflow-hidden bg-[#0b101b] border shadow-[0_22px_55px_rgba(0,0,0,0.65)] p-4 ${cardSizeClass} flex flex-col justify-between text-white`}
+          className={`absolute inset-0 text-left overflow-hidden border shadow-[0_22px_55px_rgba(0,0,0,0.65)] ${
+            compact ? 'p-3' : 'p-5'
+          } ${cardSizeClass} flex flex-col justify-between text-white`}
         >
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/15 font-mono">
+          <div className="flex items-start justify-between gap-2 pb-2 border-b border-white/15">
             <div className="min-w-0">
-              <div className="text-[9px] text-cyan-300 uppercase tracking-widest">// ARTIST DOSSIER</div>
-              <h3 className="text-xl font-black uppercase tracking-tight truncate">{artist.name}</h3>
+              <div className="text-[9px] font-bold uppercase tracking-widest" style={{ color: accentColor }}>
+                #{rankOrd} • {roleTag}
+              </div>
+              <h3 className={`font-black tracking-tight truncate ${compact ? 'text-sm' : 'text-2xl'}`}>
+                {artist.name}
+              </h3>
             </div>
-            <RotateCw className="w-4 h-4 text-cyan-300 shrink-0" />
+            <RotateCw className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
           </div>
 
-          <div className="grid grid-cols-2 gap-3 py-3 font-mono">
-            <div className="p-2.5 bg-white/[0.04] border border-white/10">
-              <div className="text-[9px] uppercase tracking-wider text-zinc-400">First Stream</div>
-              <div className="text-base font-black text-white">{formatShortDate(stat?.firstPlayedTs)}</div>
+          <div className={`grid grid-cols-2 ${compact ? 'gap-1.5 py-2' : 'gap-2.5 py-3'}`}>
+            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">Nghe từ</div>
+              <div className={`font-black text-white ${compact ? 'text-xs' : 'text-base'}`}>
+                {formatShortDate(stat?.firstPlayedTs)}
+              </div>
             </div>
-            <div className="p-2.5 bg-white/[0.04] border border-white/10">
-              <div className="text-[9px] uppercase tracking-wider text-zinc-400">Tracks Played</div>
-              <div className="text-base font-black text-emerald-300">{stat?.uniqueTracksCount ?? '—'}</div>
+            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài đã nghe</div>
+              <div className={`font-black text-emerald-300 ${compact ? 'text-xs' : 'text-base'}`}>
+                {stat?.uniqueTracksCount ?? '—'}
+              </div>
             </div>
-            <div className="p-2.5 bg-white/[0.04] border border-white/10">
-              <div className="text-[9px] uppercase tracking-wider text-zinc-400">Days Listened</div>
-              <div className="text-base font-black text-cyan-300">{stat?.activeDaysCount ?? '—'}</div>
+            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">Ngày active</div>
+              <div className={`font-black text-cyan-300 ${compact ? 'text-xs' : 'text-base'}`}>
+                {stat?.activeDaysCount ?? '—'}
+              </div>
             </div>
-            <div className="p-2.5 bg-white/[0.04] border border-white/10">
-              <div className="text-[9px] uppercase tracking-wider text-zinc-400">Total Plays</div>
-              <div className="text-base font-black text-white">{stat?.plays ?? '—'}</div>
+            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">Tổng lượt phát</div>
+              <div className={`font-black text-white ${compact ? 'text-xs' : 'text-base'}`}>
+                {stat ? stat.plays.toLocaleString('vi-VN') : '—'}
+              </div>
+            </div>
+            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">Tổng thời lượng</div>
+              <div className={`font-black ${compact ? 'text-xs' : 'text-base'}`} style={{ color: accentColor }}>
+                {stat ? formatMinutes(stat.msPlayed) : '—'}
+              </div>
+            </div>
+            <div className={`${compact ? 'p-1.5' : 'p-2.5'} rounded-xl bg-white/[0.05] border border-white/10`}>
+              <div className="text-[8px] uppercase tracking-wider text-zinc-400">TB / lượt</div>
+              <div className={`font-black text-zinc-200 ${compact ? 'text-xs' : 'text-base'}`}>
+                {avgMins ? `${avgMins} phút` : '—'}
+              </div>
             </div>
           </div>
 
           {topSongName ? (
-            <div className="flex items-center gap-3 p-2.5 bg-white/[0.05] border border-white/15">
+            <div className={`flex items-center gap-2.5 ${compact ? 'p-2' : 'p-2.5'} rounded-xl bg-white/[0.06] border border-white/15`}>
               {topSongCover && (
-                <img src={topSongCover} alt={topSongName} className="w-11 h-11 object-cover shrink-0" />
+                <img
+                  src={topSongCover}
+                  alt={topSongName}
+                  className={`${compact ? 'w-8 h-8' : 'w-11 h-11'} rounded-lg object-cover shrink-0`}
+                />
               )}
               <div className="min-w-0">
-                <div className="text-[9px] font-mono uppercase tracking-wider text-cyan-300">Top Signature Track</div>
-                <div className="text-sm font-bold truncate">{topSongName}</div>
+                <div className="text-[8px] uppercase tracking-wider" style={{ color: accentColor }}>
+                  Bài tiêu biểu
+                </div>
+                <div className={`font-bold truncate ${compact ? 'text-[11px]' : 'text-sm'}`}>
+                  {topSongName}
+                </div>
               </div>
             </div>
           ) : (
-            <div className="text-[11px] font-mono text-zinc-400">Bấm để lật lại mặt trước</div>
+            <div className="text-[10px] text-zinc-400 text-center">Bấm để lật lại mặt trước</div>
           )}
-
-          <div className="h-0.5 w-full mt-2" style={{ backgroundColor: tierColor }} />
         </div>
       </motion.div>
     </div>
@@ -637,9 +668,32 @@ export function StoryMode({
   const [fetchedYearly, setFetchedYearly] = useState<YearlySummaryItem[]>([]);
   const [themeTrackLabel, setThemeTrackLabel] = useState<string | null>(null);
   const [shiftFocusYear, setShiftFocusYear] = useState<string>('multi');
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
+  const [scanningTopAudio, setScanningTopAudio] = useState<{ done: number; total: number } | null>(null);
   const posterRef = useRef<HTMLDivElement>(null);
   const audioCache = useAudioAnalysisCache();
   const userMetaMap = useTrackUserMetaMap();
+
+  const toggleExpand = (key: string) =>
+    setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  async function scanTopTracksWaveform(force = false) {
+    const candidates = topTracks.slice(0, 20);
+    const targets = force
+      ? candidates
+      : candidates.filter((t) => !audioCache[getTrackAudioKey(t)]);
+    if (targets.length === 0) return;
+    setScanningTopAudio({ done: 0, total: targets.length });
+    let done = 0;
+    for (let i = 0; i < targets.length; i += 2) {
+      await Promise.all(
+        targets.slice(i, i + 2).map((tr) => analyzeSingleTrackAudio(tr).catch(() => null))
+      );
+      done = Math.min(targets.length, i + 2);
+      setScanningTopAudio({ done, total: targets.length });
+    }
+    setScanningTopAudio(null);
+  }
 
   const skipAndTempoSummary = useMemo(() => {
     // 1) Skip behavior across deduplicated track stats
@@ -681,11 +735,13 @@ export function StoryMode({
 
     const topSkippedList = [...skipCandidates]
       .sort((a, b) => b.pct - a.pct || b.plays - a.plays)
-      .slice(0, 3);
+      .slice(0, 15);
     const topLoyalList = [...skipCandidates]
       .filter((c) => c.plays >= 8)
       .sort((a, b) => a.pct - b.pct || b.plays - a.plays)
-      .slice(0, 3);
+      .slice(0, 15);
+
+    const peakSkipItem = topSkippedList[0] ?? null;
 
     const allTimeSkipPct = sumPlays > 0 ? Math.round((sumSkipped / sumPlays) * 1000) / 10 : null;
     const recentSkipPct =
@@ -693,6 +749,10 @@ export function StoryMode({
     const skipDelta =
       allTimeSkipPct !== null && recentSkipPct !== null
         ? Math.round((recentSkipPct - allTimeSkipPct) * 10) / 10
+        : null;
+    const peakGapPct =
+      peakSkipItem && (recentSkipPct ?? allTimeSkipPct) !== null
+        ? Math.round((peakSkipItem.pct - (recentSkipPct ?? allTimeSkipPct ?? 0)) * 10) / 10
         : null;
 
     // 2) Best High Tempo & Best Chill Songs from topTracks
@@ -714,14 +774,14 @@ export function StoryMode({
       highTempoPool.length > 0
         ? highTempoPool
         : [...mooded].sort((a, b) => b.mood.energy - a.mood.energy)
-    ).slice(0, 3);
+    ).slice(0, 10);
 
     const chillPool = mooded.filter((m) => m.mood.bucket === 'chill');
     const topChillList = (
       chillPool.length > 0
         ? chillPool
         : [...mooded].sort((a, b) => a.mood.energy - b.mood.energy)
-    ).slice(0, 3);
+    ).slice(0, 10);
 
     return {
       sumPlays,
@@ -731,6 +791,8 @@ export function StoryMode({
       allTimeSkipPct,
       recentSkipPct,
       skipDelta,
+      peakSkipItem,
+      peakGapPct,
       topSkippedList,
       topLoyalList,
       topHighTempoList,
@@ -1030,8 +1092,8 @@ export function StoryMode({
     return {
       curLabel,
       baseLabel,
-      artists: artistMovers.slice(0, 4),
-      tracks: trackMovers.slice(0, 4),
+      artists: artistMovers.slice(0, 10),
+      tracks: trackMovers.slice(0, 10),
     };
   }, [timeRange, activeArtists, activeTracks, historyStats]);
 
@@ -1490,51 +1552,98 @@ export function StoryMode({
 
               <div className="grid sm:grid-cols-2 gap-4 text-left">
                 <div className="p-4 rounded-2xl glass-card space-y-3 border border-emerald-400/20">
-                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                    Nghệ sĩ leo hạng mạnh
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                      Nghệ sĩ leo hạng mạnh
+                    </div>
+                    {periodMovers.artists.length > 4 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand('movers_artists')}
+                        className="text-[10px] font-semibold text-emerald-300 hover:underline cursor-pointer"
+                      >
+                        {expandedSections['movers_artists'] ? 'Thu gọn' : `Mở rộng (${periodMovers.artists.length})`}
+                      </button>
+                    )}
                   </div>
                   {periodMovers.artists.length > 0 ? (
-                    periodMovers.artists.map((m) => (
-                      <div key={m.name} className="flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-bold text-white truncate">{m.name}</div>
-                          <div className="text-[10px] text-zinc-400">
-                            {periodMovers.baseLabel}: #{m.baseRank} → {periodMovers.curLabel}: #{m.curRank} ({m.mins}p)
+                    <div className={`space-y-2.5 ${expandedSections['movers_artists'] ? 'max-h-56 overflow-y-auto pr-1' : ''}`}>
+                      {(expandedSections['movers_artists'] ? periodMovers.artists : periodMovers.artists.slice(0, 4)).map((m) => (
+                        <div key={m.name} className="flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-bold text-white truncate">{m.name}</div>
+                            <div className="text-[10px] text-zinc-400">
+                              {periodMovers.baseLabel}: #{m.baseRank} → {periodMovers.curLabel}: #{m.curRank} ({m.mins}p)
+                            </div>
                           </div>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-extrabold shrink-0">
+                            ▲{m.delta}
+                          </span>
                         </div>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-extrabold shrink-0">
-                          ▲{m.delta}
-                        </span>
-                      </div>
-                    ))
+                      ))}
+                    </div>
                   ) : (
                     <div className="text-xs text-zinc-400">Thứ hạng nghệ sĩ ổn định ở đỉnh bảng.</div>
                   )}
                 </div>
 
                 <div className="p-4 rounded-2xl glass-card space-y-3 border border-cyan-400/20">
-                  <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                    Bài hát vọt top
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                      Bài hát vọt top
+                    </div>
+                    {periodMovers.tracks.length > 4 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand('movers_tracks')}
+                        className="text-[10px] font-semibold text-cyan-300 hover:underline cursor-pointer"
+                      >
+                        {expandedSections['movers_tracks'] ? 'Thu gọn' : `Mở rộng (${periodMovers.tracks.length})`}
+                      </button>
+                    )}
                   </div>
                   {periodMovers.tracks.length > 0 ? (
-                    periodMovers.tracks.map((m) => (
-                      <div key={`${m.name}-${m.curRank}`} className="flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-bold text-white truncate">{m.name}</div>
-                          <div className="text-[10px] text-zinc-400 truncate">
-                            {m.artist} • #{m.baseRank} → #{m.curRank} ({m.plays} lượt)
+                    <div className={`space-y-2.5 ${expandedSections['movers_tracks'] ? 'max-h-56 overflow-y-auto pr-1' : ''}`}>
+                      {(expandedSections['movers_tracks'] ? periodMovers.tracks : periodMovers.tracks.slice(0, 4)).map((m) => (
+                        <div key={`${m.name}-${m.curRank}`} className="flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-bold text-white truncate">{m.name}</div>
+                            <div className="text-[10px] text-zinc-400 truncate">
+                              {m.artist} • #{m.baseRank} → #{m.curRank} ({m.plays} lượt)
+                            </div>
                           </div>
+                          <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-extrabold shrink-0">
+                            ▲{m.delta}
+                          </span>
                         </div>
-                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-extrabold shrink-0">
-                          ▲{m.delta}
-                        </span>
-                      </div>
-                    ))
+                      ))}
+                    </div>
                   ) : (
                     <div className="text-xs text-zinc-400">Chưa có cú nhảy vọt lớn so với mốc trước.</div>
                   )}
                 </div>
               </div>
+
+              {topGenres.length > 0 && (
+                <div className="p-3.5 rounded-2xl glass-card border border-white/10 text-left space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+                      Top 5 Thể loại ({RANGE_LABELS[timeRange]})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {topGenres.slice(0, 5).map((g, idx) => (
+                      <div key={g.name} className="p-2 rounded-xl bg-white/[0.04] border border-white/10">
+                        <div className="text-[10px] text-zinc-400 font-bold">#{idx + 1}</div>
+                        <div className="text-xs font-bold text-white capitalize truncate">{g.name}</div>
+                        <div className="text-[10px] font-semibold" style={{ color: GENRE_COLORS[idx % GENRE_COLORS.length] }}>
+                          {g.percent}% {g.hours > 0 ? `• ${g.hours}h` : ''}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </motion.div>
           )}
 
@@ -1551,12 +1660,25 @@ export function StoryMode({
                 <div className="text-xs font-bold uppercase tracking-widest" style={{ color: rangeTheme.accent }}>
                   {RANGE_LABELS[timeRange]}
                 </div>
-                <h2 className="text-3xl font-black text-white chromatic-text">Top 5 Bài Hát Nổi Bật</h2>
+                <div className="flex items-center justify-center gap-3 flex-wrap">
+                  <h2 className="text-3xl font-black text-white chromatic-text">
+                    Top {expandedSections['top_songs'] ? Math.min(15, activeTracks.length) : 5} Bài Hát Nổi Bật
+                  </h2>
+                  {activeTracks.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand('top_songs')}
+                      className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white cursor-pointer"
+                    >
+                      {expandedSections['top_songs'] ? 'Thu gọn Top 5' : `Mở rộng (Top ${Math.min(15, activeTracks.length)})`}
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="space-y-2.5">
+              <div className={`space-y-2.5 ${expandedSections['top_songs'] ? 'max-h-[54vh] overflow-y-auto pr-1' : ''}`}>
                 {(() => {
-                  const list = activeTracks.slice(0, 5);
+                  const list = activeTracks.slice(0, expandedSections['top_songs'] ? 15 : 5);
                   const maxMs = Math.max(1, ...list.map((x) => x.msPlayed));
                   return list.map(({ item: track, plays, msPlayed }, idx) => {
                     const wPct = msPlayed > 0 ? Math.max(22, Math.round((msPlayed / maxMs) * 100)) : 100 - idx * 14;
@@ -1688,7 +1810,21 @@ export function StoryMode({
               </div>
 
               <div className="p-5 rounded-2xl glass-card space-y-3.5 text-left">
-                {topGenres.slice(0, 6).map((g, idx) => (
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                    Top {expandedSections['genres'] ? Math.min(10, topGenres.length) : Math.min(5, topGenres.length)} Thể loại
+                  </span>
+                  {topGenres.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand('genres')}
+                      className="text-[11px] font-semibold text-cyan-300 hover:underline cursor-pointer"
+                    >
+                      {expandedSections['genres'] ? 'Thu gọn Top 5' : `Mở rộng (${Math.min(10, topGenres.length)})`}
+                    </button>
+                  )}
+                </div>
+                {topGenres.slice(0, expandedSections['genres'] ? 10 : 5).map((g, idx) => (
                   <div key={g.name} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-white capitalize">
@@ -1736,6 +1872,8 @@ export function StoryMode({
                   rank={1}
                   badgeLabel={RANGE_LABELS[timeRange].toUpperCase()}
                   genreLabel={artistGenresMap[top1ArtistEntry.item.name.toLowerCase()]?.[0]}
+                  accentColor={rangeTheme.accent}
+                  secondaryColor={rangeTheme.secondary}
                   rankDelta={(() => {
                     const hist = historyStats?.artistPeriodRankHistory?.[top1ArtistEntry.item.name.toLowerCase()];
                     if (!hist || hist.length < 2) return null;
@@ -1839,7 +1977,11 @@ export function StoryMode({
                   )}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div className="max-w-5xl mx-auto space-y-2">
+                  <div className="text-[11px] text-zinc-400 text-center">
+                    Bấm vào từng thẻ nghệ sĩ để lật mặt sau xem chi tiết
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
                   {activeArtists.slice(0, 5).map((entry, idx) => {
                     const hist = historyStats?.artistPeriodRankHistory?.[entry.item.name.toLowerCase()];
                     const pIdx = hist ? hist.findIndex((p) => p.period === screenTimeRangeKey) : -1;
@@ -1847,6 +1989,14 @@ export function StoryMode({
                       hist && pIdx >= 0 && pIdx + 1 < hist.length
                         ? hist[pIdx + 1].rank - hist[pIdx].rank
                         : null;
+                    const globalArtist = (historyStats?.topArtists ?? []).find(
+                      (a) => a.name.toLowerCase() === entry.item.name.toLowerCase()
+                    );
+                    const artistTopSong = topTracks.find((tr) =>
+                      (tr.artists ?? []).some(
+                        (a) => a.name.toLowerCase() === entry.item.name.toLowerCase()
+                      )
+                    );
                     return (
                       <ArtistFanCard
                         key={entry.item.id}
@@ -1854,16 +2004,24 @@ export function StoryMode({
                         rank={idx + 1}
                         badgeLabel={RANGE_LABELS[timeRange].toUpperCase()}
                         genreLabel={artistGenresMap[entry.item.name.toLowerCase()]?.[0]}
+                        accentColor={rangeTheme.accent}
+                        secondaryColor={rangeTheme.secondary}
                         rankDelta={rDelta}
                         stat={{
                           msPlayed: entry.msPlayed,
                           plays: entry.plays,
                           uniqueTracksCount: entry.uniqueTracksCount,
+                          firstPlayedTs: globalArtist?.firstPlayedTs,
+                          activeDaysCount: globalArtist?.activeDaysCount,
                         }}
+                        topSongName={artistTopSong?.name}
+                        topSongCover={artistTopSong?.album?.images?.[0]?.url}
                         compact
+                        interactiveFlip
                       />
                     );
                   })}
+                  </div>
                 </div>
               )}
             </motion.div>
@@ -2457,7 +2615,7 @@ export function StoryMode({
               exit={{ opacity: 0, y: -18 }}
               className="w-full max-w-4xl space-y-5"
             >
-              <div className="text-center space-y-1.5">
+              <div className="text-center space-y-2">
                 <div className="text-xs font-bold uppercase tracking-widest text-amber-300 flex items-center justify-center gap-1.5">
                   <SkipForward className="w-3.5 h-3.5" />
                   Phân tích Hành vi Skip
@@ -2471,86 +2629,162 @@ export function StoryMode({
                         : 'Nhịp skip của bạn giữ mức ổn định'
                     : 'Thống kê tỉ lệ Skip của bạn'}
                 </h2>
-                <p className="text-xs text-zinc-400">
-                  All-Time: <strong className="text-white">{skipAndTempoSummary.allTimeSkipPct ?? '—'}%</strong> ({skipAndTempoSummary.sumSkipped.toLocaleString('vi-VN')}/{skipAndTempoSummary.sumPlays.toLocaleString('vi-VN')} lượt) • 90 ngày gần đây:{' '}
-                  <strong className="text-amber-300">{skipAndTempoSummary.recentSkipPct ?? '—'}%</strong> ({skipAndTempoSummary.sumRecentSkipped.toLocaleString('vi-VN')}/{skipAndTempoSummary.sumRecentPlays.toLocaleString('vi-VN')} lượt)
-                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-w-3xl mx-auto text-left pt-1">
+                  <div className="p-2.5 rounded-xl bg-white/[0.05] border border-white/10">
+                    <div className="text-[9px] uppercase tracking-wider text-zinc-400">Skip All-Time</div>
+                    <div className="text-lg font-black text-white tabular-nums">
+                      {skipAndTempoSummary.allTimeSkipPct ?? '—'}%
+                    </div>
+                    <div className="text-[10px] text-zinc-400">
+                      {skipAndTempoSummary.sumSkipped.toLocaleString('vi-VN')}/{skipAndTempoSummary.sumPlays.toLocaleString('vi-VN')} lượt
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-white/[0.05] border border-white/10">
+                    <div className="text-[9px] uppercase tracking-wider text-zinc-400">Skip 90 ngày</div>
+                    <div className="text-lg font-black text-amber-300 tabular-nums">
+                      {skipAndTempoSummary.recentSkipPct ?? '—'}%
+                    </div>
+                    <div className="text-[10px] text-zinc-400">
+                      {skipAndTempoSummary.sumRecentSkipped.toLocaleString('vi-VN')}/{skipAndTempoSummary.sumRecentPlays.toLocaleString('vi-VN')} lượt
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-white/[0.05] border border-white/10">
+                    <div className="text-[9px] uppercase tracking-wider text-zinc-400">Biến đổi vs trước</div>
+                    <div
+                      className={`text-lg font-black tabular-nums ${
+                        (skipAndTempoSummary.skipDelta ?? 0) > 0 ? 'text-rose-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {skipAndTempoSummary.skipDelta !== null
+                        ? `${skipAndTempoSummary.skipDelta > 0 ? '+' : ''}${skipAndTempoSummary.skipDelta}%`
+                        : '—'}
+                    </div>
+                    <div className="text-[10px] text-zinc-400">90 ngày vs All-Time</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-white/[0.05] border border-white/10">
+                    <div className="text-[9px] uppercase tracking-wider text-zinc-400">So với Peak Skip</div>
+                    <div className="text-lg font-black text-cyan-300 tabular-nums">
+                      {skipAndTempoSummary.peakGapPct !== null ? `-${skipAndTempoSummary.peakGapPct}%` : '—'}
+                    </div>
+                    <div className="text-[10px] text-zinc-400 truncate">
+                      {skipAndTempoSummary.peakSkipItem
+                        ? `Peak: ${skipAndTempoSummary.peakSkipItem.pct}% (${skipAndTempoSummary.peakSkipItem.name})`
+                        : 'Chưa có peak'}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="grid md:grid-cols-2 gap-4">
                 <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/25 space-y-2.5">
-                  <div className="text-xs font-bold uppercase tracking-wider text-rose-300">
-                    Top bài hay skip nhất (≥ 6 lượt)
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-rose-300">
+                      Top bài hay skip nhất (≥ 6 lượt)
+                    </div>
+                    {skipAndTempoSummary.topSkippedList.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand('skip_most')}
+                        className="text-[10px] font-semibold text-rose-200 hover:underline cursor-pointer"
+                      >
+                        {expandedSections['skip_most']
+                          ? 'Thu gọn'
+                          : `Mở rộng (${skipAndTempoSummary.topSkippedList.length})`}
+                      </button>
+                    )}
                   </div>
                   {skipAndTempoSummary.topSkippedList.length > 0 ? (
-                    skipAndTempoSummary.topSkippedList.map((item, i) => (
-                      <div
-                        key={`${item.uri}-${i}`}
-                        className="p-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">
-                            #{i + 1} {item.name}
+                    <div className={`space-y-2 ${expandedSections['skip_most'] ? 'max-h-56 overflow-y-auto pr-1' : ''}`}>
+                      {(expandedSections['skip_most']
+                        ? skipAndTempoSummary.topSkippedList
+                        : skipAndTempoSummary.topSkippedList.slice(0, 3)
+                      ).map((item, i) => (
+                        <div
+                          key={`${item.uri}-${i}`}
+                          className="p-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">
+                              #{i + 1} {item.name}
+                            </div>
+                            <div className="text-[10px] text-zinc-400 truncate">
+                              {item.artist} • {item.skipped}/{item.plays} lần skip
+                            </div>
                           </div>
-                          <div className="text-[10px] text-zinc-400 truncate">
-                            {item.artist} • {item.skipped}/{item.plays} lần skip
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 text-[11px] font-black tabular-nums">
+                              {item.pct}%
+                            </span>
+                            {item.uri && (
+                              <button
+                                type="button"
+                                onClick={() => onPlayTrack(item.uri)}
+                                className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                              >
+                                <Play className="w-3 h-3 fill-current" />
+                              </button>
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 text-[11px] font-black tabular-nums">
-                            {item.pct}%
-                          </span>
-                          {item.uri && (
-                            <button
-                              type="button"
-                              onClick={() => onPlayTrack(item.uri)}
-                              className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-                            >
-                              <Play className="w-3 h-3 fill-current" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))
+                      ))}
+                    </div>
                   ) : (
                     <div className="text-xs text-zinc-400">Chưa có dữ liệu skip đủ lượt.</div>
                   )}
                 </div>
 
                 <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-2.5">
-                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                    Top bài nghe trọn vẹn nhất (≥ 8 lượt)
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                      Top bài nghe trọn vẹn nhất (≥ 8 lượt)
+                    </div>
+                    {skipAndTempoSummary.topLoyalList.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand('skip_loyal')}
+                        className="text-[10px] font-semibold text-emerald-200 hover:underline cursor-pointer"
+                      >
+                        {expandedSections['skip_loyal']
+                          ? 'Thu gọn'
+                          : `Mở rộng (${skipAndTempoSummary.topLoyalList.length})`}
+                      </button>
+                    )}
                   </div>
                   {skipAndTempoSummary.topLoyalList.length > 0 ? (
-                    skipAndTempoSummary.topLoyalList.map((item, i) => (
-                      <div
-                        key={`${item.uri}-${i}`}
-                        className="p-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">
-                            #{i + 1} {item.name}
+                    <div className={`space-y-2 ${expandedSections['skip_loyal'] ? 'max-h-56 overflow-y-auto pr-1' : ''}`}>
+                      {(expandedSections['skip_loyal']
+                        ? skipAndTempoSummary.topLoyalList
+                        : skipAndTempoSummary.topLoyalList.slice(0, 3)
+                      ).map((item, i) => (
+                        <div
+                          key={`${item.uri}-${i}`}
+                          className="p-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">
+                              #{i + 1} {item.name}
+                            </div>
+                            <div className="text-[10px] text-zinc-400 truncate">
+                              {item.artist} • {item.plays} lượt nghe
+                            </div>
                           </div>
-                          <div className="text-[10px] text-zinc-400 truncate">
-                            {item.artist} • {item.plays} lượt nghe
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[11px] font-black tabular-nums">
+                              {item.pct}% skip
+                            </span>
+                            {item.uri && (
+                              <button
+                                type="button"
+                                onClick={() => onPlayTrack(item.uri)}
+                                className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                              >
+                                <Play className="w-3 h-3 fill-current" />
+                              </button>
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[11px] font-black tabular-nums">
-                            {item.pct}% skip
-                          </span>
-                          {item.uri && (
-                            <button
-                              type="button"
-                              onClick={() => onPlayTrack(item.uri)}
-                              className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-                            >
-                              <Play className="w-3 h-3 fill-current" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))
+                      ))}
+                    </div>
                   ) : (
                     <div className="text-xs text-zinc-400">Chưa có dữ liệu bài nghe trọn vẹn.</div>
                   )}
@@ -2566,27 +2800,56 @@ export function StoryMode({
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -18 }}
-              className="w-full max-w-4xl space-y-5"
+              className="w-full max-w-4xl space-y-4"
             >
               <div className="text-center space-y-1.5">
                 <div className="text-xs font-bold uppercase tracking-widest text-cyan-300">
                   Hai Thái Cực Năng Lượng • {RANGE_LABELS[timeRange]}
                 </div>
-                <h2 className="text-3xl font-black text-white chromatic-text">
-                  Best High Tempo & Best Chill Song
-                </h2>
+                <div className="flex items-center justify-center gap-3 flex-wrap">
+                  <h2 className="text-3xl font-black text-white chromatic-text">
+                    Best High Tempo & Best Chill Song
+                  </h2>
+                  <button
+                    type="button"
+                    disabled={Boolean(scanningTopAudio)}
+                    onClick={() => void scanTopTracksWaveform(true)}
+                    className="px-3 py-1 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-[11px] font-semibold text-cyan-200 disabled:opacity-50 cursor-pointer"
+                    title="Quét lại sóng âm 30s (BPM & dBFS) cho Top Tracks để phân loại chuẩn hơn"
+                  >
+                    {scanningTopAudio
+                      ? `Đang quét Waveform (${scanningTopAudio.done}/${scanningTopAudio.total})...`
+                      : 'Quét lại Waveform'}
+                  </button>
+                </div>
               </div>
 
               <div className="grid md:grid-cols-2 gap-4">
                 {/* High Tempo Column */}
                 <div className="p-5 rounded-2xl bg-gradient-to-br from-rose-500/15 via-black/45 to-amber-500/10 border border-rose-400/30 space-y-3">
-                  <div className="text-xs font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
-                    <Flame className="w-4 h-4" />
-                    Best High Tempo Songs
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
+                      <Flame className="w-4 h-4" />
+                      Best High Tempo Songs
+                    </div>
+                    {skipAndTempoSummary.topHighTempoList.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand('tempo_high')}
+                        className="text-[10px] font-semibold text-rose-200 hover:underline cursor-pointer"
+                      >
+                        {expandedSections['tempo_high']
+                          ? 'Thu gọn'
+                          : `Mở rộng (${skipAndTempoSummary.topHighTempoList.length})`}
+                      </button>
+                    )}
                   </div>
                   {skipAndTempoSummary.topHighTempoList.length > 0 ? (
-                    <div className="space-y-2.5">
-                      {skipAndTempoSummary.topHighTempoList.map(({ track, mood }, i) => (
+                    <div className={`space-y-2.5 ${expandedSections['tempo_high'] ? 'max-h-64 overflow-y-auto pr-1' : ''}`}>
+                      {(expandedSections['tempo_high']
+                        ? skipAndTempoSummary.topHighTempoList
+                        : skipAndTempoSummary.topHighTempoList.slice(0, 3)
+                      ).map(({ track, mood }, i) => (
                         <div
                           key={`${track.uri}-${i}`}
                           className={`p-2.5 rounded-xl border flex items-center gap-3 ${
@@ -2637,13 +2900,29 @@ export function StoryMode({
 
                 {/* Chill Column */}
                 <div className="p-5 rounded-2xl bg-gradient-to-br from-indigo-500/15 via-black/45 to-cyan-500/10 border border-indigo-400/30 space-y-3">
-                  <div className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
-                    <Moon className="w-4 h-4" />
-                    Best Chill Songs
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                      <Moon className="w-4 h-4" />
+                      Best Chill Songs
+                    </div>
+                    {skipAndTempoSummary.topChillList.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand('tempo_chill')}
+                        className="text-[10px] font-semibold text-indigo-200 hover:underline cursor-pointer"
+                      >
+                        {expandedSections['tempo_chill']
+                          ? 'Thu gọn'
+                          : `Mở rộng (${skipAndTempoSummary.topChillList.length})`}
+                      </button>
+                    )}
                   </div>
                   {skipAndTempoSummary.topChillList.length > 0 ? (
-                    <div className="space-y-2.5">
-                      {skipAndTempoSummary.topChillList.map(({ track, mood }, i) => (
+                    <div className={`space-y-2.5 ${expandedSections['tempo_chill'] ? 'max-h-64 overflow-y-auto pr-1' : ''}`}>
+                      {(expandedSections['tempo_chill']
+                        ? skipAndTempoSummary.topChillList
+                        : skipAndTempoSummary.topChillList.slice(0, 3)
+                      ).map(({ track, mood }, i) => (
                         <div
                           key={`${track.uri}-${i}`}
                           className={`p-2.5 rounded-xl border flex items-center gap-3 ${
@@ -2720,16 +2999,29 @@ export function StoryMode({
                         plays: a.plays,
                       }));
 
-                const ranked = [...rawPool]
+                const rankedAll = [...rawPool]
                   .filter((a) => a.uniqueTracks > 0)
                   .sort((a, b) => b.uniqueTracks - a.uniqueTracks || b.msPlayed - a.msPlayed)
-                  .slice(0, 5);
+                  .slice(0, 12);
 
-                const leader = ranked[0];
+                const getRankDelta = (name: string) => {
+                  const hist = historyStats?.artistPeriodRankHistory?.[name.toLowerCase()];
+                  if (!hist || hist.length < 2) return null;
+                  const idx = hist.findIndex((p) => p.period === screenTimeRangeKey);
+                  if (idx < 0 || idx + 1 >= hist.length) return null;
+                  return hist[idx + 1].rank - hist[idx].rank;
+                };
+
+                const leader = rankedAll[0];
+                const leaderDelta = leader ? getRankDelta(leader.name) : null;
                 const leaderImg = leader
                   ? topArtists.find((ta) => ta.name.toLowerCase() === leader.name.toLowerCase())
                       ?.images?.[0]?.url ?? artistImagesCache[leader.name.toLowerCase()]
                   : undefined;
+
+                const visibleList = expandedSections['most_tracks_artist']
+                  ? rankedAll
+                  : rankedAll.slice(0, 5);
 
                 return (
                   <>
@@ -2762,8 +3054,21 @@ export function StoryMode({
                             </div>
                             <div className="text-2xl font-black text-white mt-0.5">{leader.name}</div>
                           </div>
-                          <div className="px-4 py-1.5 rounded-full bg-emerald-400 text-black text-sm font-black tabular-nums">
-                            {leader.uniqueTracks} bài khác nhau
+                          <div className="flex flex-wrap items-center justify-center gap-1.5">
+                            <div className="px-4 py-1 rounded-full bg-emerald-400 text-black text-sm font-black tabular-nums">
+                              {leader.uniqueTracks} bài khác nhau
+                            </div>
+                            {leaderDelta !== null && leaderDelta !== 0 && (
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                                  leaderDelta > 0
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                                    : 'bg-rose-500/20 text-rose-300 border border-rose-400/40'
+                                }`}
+                              >
+                                {leaderDelta > 0 ? `▲ +${leaderDelta} hạng` : `▼ ${leaderDelta} hạng`}
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-zinc-300">
                             {formatMinutes(leader.msPlayed)} • {leader.plays.toLocaleString('vi-VN')} lượt phát
@@ -2771,31 +3076,58 @@ export function StoryMode({
                         </div>
 
                         <div className="md:col-span-7 p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-2.5 flex flex-col justify-center">
-                          <div className="text-xs font-bold uppercase tracking-wider text-zinc-400">
-                            Top 5 nghệ sĩ theo số bài đã nghe
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                              Top {visibleList.length} nghệ sĩ theo số bài đã nghe
+                            </div>
+                            {rankedAll.length > 5 && (
+                              <button
+                                type="button"
+                                onClick={() => toggleExpand('most_tracks_artist')}
+                                className="text-[11px] font-semibold text-emerald-300 hover:underline cursor-pointer"
+                              >
+                                {expandedSections['most_tracks_artist']
+                                  ? 'Thu gọn Top 5'
+                                  : `Mở rộng (Top ${rankedAll.length})`}
+                              </button>
+                            )}
                           </div>
-                          {ranked.map((item, idx) => {
-                            const maxTr = Math.max(1, leader.uniqueTracks);
-                            const pct = Math.max(12, Math.round((item.uniqueTracks / maxTr) * 100));
-                            return (
-                              <div key={item.name} className="space-y-1">
-                                <div className="flex items-center justify-between text-xs">
-                                  <span className="font-semibold text-white truncate">
-                                    #{idx + 1} {item.name}
-                                  </span>
-                                  <span className="text-emerald-300 font-bold tabular-nums shrink-0">
-                                    {item.uniqueTracks} bài • {formatMinutes(item.msPlayed)}
-                                  </span>
+                          <div className={`space-y-2.5 ${expandedSections['most_tracks_artist'] ? 'max-h-60 overflow-y-auto pr-1' : ''}`}>
+                            {visibleList.map((item, idx) => {
+                              const maxTr = Math.max(1, leader.uniqueTracks);
+                              const pct = Math.max(12, Math.round((item.uniqueTracks / maxTr) * 100));
+                              const rDelta = getRankDelta(item.name);
+                              return (
+                                <div key={item.name} className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-semibold text-white truncate">
+                                      #{idx + 1} {item.name}
+                                    </span>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {rDelta !== null && rDelta !== 0 && (
+                                        <span
+                                          className={`text-[10px] font-bold ${
+                                            rDelta > 0 ? 'text-emerald-300' : 'text-rose-300'
+                                          }`}
+                                        >
+                                          {rDelta > 0 ? `▲+${rDelta}` : `▼${rDelta}`}
+                                        </span>
+                                      )}
+                                      <span className="text-emerald-300 font-bold tabular-nums">
+                                        {item.uniqueTracks} bài • {formatMinutes(item.msPlayed)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
                                 </div>
-                                <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400"
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </div>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
                     ) : (
@@ -2820,46 +3152,63 @@ export function StoryMode({
             >
               <div
                 ref={posterRef}
-                className="w-full max-w-[390px] rounded-2xl overflow-hidden bg-[#18181b] border border-white/15 shadow-2xl relative"
+                className="w-full max-w-[440px] rounded-3xl overflow-hidden bg-[#12141c] border border-white/15 shadow-2xl relative"
               >
+                {/* Top Hero Header */}
                 <div
-                  className="relative pt-6 pb-5 px-6 flex justify-center"
+                  className="p-5 flex items-center gap-4 border-b border-white/10"
                   style={{
-                    background: `linear-gradient(135deg, ${rangeTheme.accent}28, #141418, ${rangeTheme.secondary}28)`,
+                    background: `linear-gradient(135deg, ${rangeTheme.accent}28, #12141c 65%, ${rangeTheme.secondary}28)`,
                   }}
                 >
                   {top1ArtistEntry?.item.images?.[0]?.url ? (
                     <img
                       src={top1ArtistEntry.item.images[0].url}
                       alt={top1ArtistEntry.item.name}
-                      className="relative z-10 w-36 h-36 rounded-xl object-cover shadow-2xl"
+                      className="w-20 h-20 rounded-2xl object-cover shadow-xl ring-1 ring-white/20 shrink-0"
                     />
                   ) : (
-                    <div className="relative z-10 w-36 h-36 rounded-xl bg-black/50 flex items-center justify-center">
-                      <Sparkles className="w-10 h-10" style={{ color: rangeTheme.accent }} />
+                    <div className="w-20 h-20 rounded-2xl bg-black/50 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-8 h-8" style={{ color: rangeTheme.accent }} />
                     </div>
                   )}
+                  <div className="min-w-0 text-left space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-widest" style={{ color: rangeTheme.accent }}>
+                      SPOTSTATS RECAP • {RANGE_LABELS[timeRange].toUpperCase()}
+                    </div>
+                    <div className="text-lg font-black text-white truncate">
+                      {user.display_name ?? user.id}
+                    </div>
+                    <div className="text-xs text-zinc-300 truncate">
+                      #1 Artist: <strong className="text-white">{top1ArtistEntry?.item.name ?? '—'}</strong>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="p-5 space-y-4 bg-[#18181b]">
+                {/* Body: Top 5 Artists & Songs + Top Genres + 4 Summary Tiles */}
+                <div className="p-5 space-y-4 bg-[#12141c]">
                   <div className="grid grid-cols-2 gap-4 text-left">
-                    <div>
-                      <div className="text-[10px] font-semibold text-zinc-400 mb-1.5">Top Artists</div>
-                      <ol className="space-y-1 text-xs font-extrabold" style={{ color: rangeTheme.accent }}>
+                    <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-2">
+                        Top 5 Artists
+                      </div>
+                      <ol className="space-y-1.5 text-xs font-extrabold" style={{ color: rangeTheme.accent }}>
                         {activeArtists.slice(0, 5).map((a, i) => (
                           <li key={a.item.id} className="truncate">
-                            <span className="text-zinc-400 mr-1">{i + 1}</span>
+                            <span className="text-zinc-500 mr-1.5">{i + 1}.</span>
                             {a.item.name}
                           </li>
                         ))}
                       </ol>
                     </div>
-                    <div>
-                      <div className="text-[10px] font-semibold text-zinc-400 mb-1.5">Top Songs</div>
-                      <ol className="space-y-1 text-xs font-extrabold" style={{ color: rangeTheme.secondary }}>
+                    <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-2">
+                        Top 5 Songs
+                      </div>
+                      <ol className="space-y-1.5 text-xs font-extrabold" style={{ color: rangeTheme.secondary }}>
                         {activeTracks.slice(0, 5).map((t, i) => (
                           <li key={t.item.id} className="truncate">
-                            <span className="text-zinc-400 mr-1">{i + 1}</span>
+                            <span className="text-zinc-500 mr-1.5">{i + 1}.</span>
                             {t.item.name}
                           </li>
                         ))}
@@ -2867,24 +3216,32 @@ export function StoryMode({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4 text-left">
-                    <div>
-                      <div className="text-[10px] font-semibold text-zinc-400">Minutes Listened</div>
-                      <div className="text-2xl font-black tabular-nums text-white">
+                  {/* 4 Key Summary Stats */}
+                  <div className="grid grid-cols-4 gap-2 text-left">
+                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
+                      <div className="text-[9px] uppercase text-zinc-400">Phút nghe</div>
+                      <div className="text-sm font-black tabular-nums text-white">
                         {totalMinutesNum > 0 ? totalMinutesNum.toLocaleString('vi-VN') : '—'}
                       </div>
                     </div>
-                    <div>
-                      <div className="text-[10px] font-semibold text-zinc-400">Top Genre</div>
-                      <div className="text-2xl font-black capitalize truncate" style={{ color: rangeTheme.accent }}>
+                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
+                      <div className="text-[9px] uppercase text-zinc-400">Top Genre</div>
+                      <div className="text-xs font-black capitalize truncate" style={{ color: rangeTheme.accent }}>
                         {topGenres[0]?.name ?? 'Music'}
                       </div>
                     </div>
-                  </div>
-
-                  <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] font-bold tracking-wider text-zinc-300">
-                    <span>{user.display_name ?? user.id}</span>
-                    <span style={{ color: rangeTheme.accent }}>{RANGE_LABELS[timeRange].toUpperCase()}</span>
+                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
+                      <div className="text-[9px] uppercase text-zinc-400">Skip 90d</div>
+                      <div className="text-sm font-black tabular-nums text-amber-300">
+                        {skipAndTempoSummary.recentSkipPct ?? skipAndTempoSummary.allTimeSkipPct ?? '—'}%
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10">
+                      <div className="text-[9px] uppercase text-zinc-400">High Tempo</div>
+                      <div className="text-[11px] font-black text-rose-300 truncate">
+                        {skipAndTempoSummary.topHighTempoList[0]?.track.name ?? '—'}
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
