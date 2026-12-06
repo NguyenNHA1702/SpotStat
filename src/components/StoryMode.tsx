@@ -157,7 +157,16 @@ function ArtistFanCard({
 }: {
   artist: SpotifyArtistItem;
   rank: number;
-  stat?: { msPlayed: number; plays: number; uniqueTracksCount?: number; firstPlayedTs?: number; activeDaysCount?: number };
+  stat?: {
+    msPlayed: number;
+    plays: number;
+    uniqueTracksCount?: number;
+    firstPlayedTs?: number;
+    lastPlayedTs?: number;
+    activeDaysCount?: number;
+    skippedCount?: number;
+    sharePct?: number;
+  };
   topSongName?: string;
   topSongCover?: string;
   badgeLabel: string;
@@ -345,11 +354,11 @@ function ArtistFanCard({
             className="relative z-10 flex-1 min-h-0 grid border-b border-white/15"
             style={{ gridTemplateColumns: '56% 44%' }}
           >
-            {/* Left 56%: Portrait Thumbnail + Hero Duration + First Stream */}
-            <div className={`border-r border-white/15 flex flex-col justify-between gap-2 ${compact ? 'p-2.5' : 'p-4'}`}>
+            {/* Left 56%: Portrait Thumbnail + Hero Duration + Share/Skip + First/Last Stream */}
+            <div className={`border-r border-white/15 flex flex-col justify-between gap-2 ${compact ? 'p-2.5' : 'p-3.5'}`}>
               <div className="space-y-2">
                 {artist.images?.[0]?.url && (
-                  <div className={`overflow-hidden rounded-xl border border-white/15 bg-black/40 ${compact ? 'h-20' : 'h-28'}`}>
+                  <div className={`overflow-hidden rounded-xl border border-white/15 bg-black/40 ${compact ? 'h-24' : 'h-36'}`}>
                     <img
                       src={artist.images[0].url}
                       alt={artist.name}
@@ -362,45 +371,73 @@ function ArtistFanCard({
                   <div className={`font-black leading-none mt-0.5 ${compact ? 'text-xl' : 'text-3xl'}`} style={{ color: accentColor }}>
                     {stat ? formatMinutes(stat.msPlayed) : `#${rank}`}
                   </div>
-                  <div className="text-[10px] text-zinc-300 mt-1">
-                    {avgMins ? `TB ${avgMins}p / lượt` : '—'}
+                  <div className="text-[10px] text-zinc-300 mt-1 flex flex-wrap items-center gap-x-2">
+                    <span>{avgMins ? `TB ${avgMins}p/lượt` : '—'}</span>
+                    {typeof stat?.sharePct === 'number' && stat.sharePct > 0 && (
+                      <span className="text-zinc-400">• {stat.sharePct}% mốc</span>
+                    )}
                   </div>
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-white/10">
-                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Nghe từ ngày</div>
-                <div className={`font-black text-white ${compact ? 'text-xs' : 'text-sm'}`}>
-                  {formatShortDate(stat?.firstPlayedTs)}
+              <div className="pt-2 border-t border-white/10 grid grid-cols-2 gap-1.5">
+                <div>
+                  <div className="text-[8px] uppercase tracking-wider text-zinc-400">Nghe từ</div>
+                  <div className={`font-black text-white ${compact ? 'text-[10px]' : 'text-xs'}`}>
+                    {formatShortDate(stat?.firstPlayedTs)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[8px] uppercase tracking-wider text-zinc-400">Skip</div>
+                  <div className={`font-black text-amber-300 ${compact ? 'text-[10px]' : 'text-xs'}`}>
+                    {stat && stat.plays > 0 && typeof stat.skippedCount === 'number'
+                      ? `${Math.round((stat.skippedCount / stat.plays) * 100)}%`
+                      : '—'}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Right 44%: Stacked Corner Stats */}
+            {/* Right 44%: Tightly Packed Corner Stats */}
             <div className="flex flex-col divide-y divide-white/15 bg-black/20">
-              <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex-1 flex flex-col justify-center`}>
+              <div className={`${compact ? 'px-2.5 py-2' : 'px-3.5 py-2.5'} flex-1 flex flex-col justify-center`}>
                 <div className="text-[8px] uppercase tracking-wider text-zinc-400">Lượt phát</div>
-                <div className={`font-black text-white ${compact ? 'text-base' : 'text-xl'}`}>
+                <div className={`font-black text-white leading-tight ${compact ? 'text-base' : 'text-xl'}`}>
                   {stat ? stat.plays.toLocaleString('vi-VN') : '—'}
                 </div>
+                {stat && stat.activeDaysCount && stat.activeDaysCount > 0 && (
+                  <div className="text-[9px] text-zinc-400 mt-0.5">
+                    ~{(stat.plays / stat.activeDaysCount).toFixed(1)} lượt/ngày
+                  </div>
+                )}
               </div>
-              <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex-1 flex flex-col justify-center`}>
-                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài</div>
-                <div className={`font-black text-emerald-300 ${compact ? 'text-base' : 'text-xl'}`}>
+              <div className={`${compact ? 'px-2.5 py-2' : 'px-3.5 py-2.5'} flex-1 flex flex-col justify-center`}>
+                <div className="text-[8px] uppercase tracking-wider text-zinc-400">Số bài đã nghe</div>
+                <div className={`font-black text-emerald-300 leading-tight ${compact ? 'text-base' : 'text-xl'}`}>
                   {stat?.uniqueTracksCount ?? '—'}
                 </div>
+                {stat && stat.uniqueTracksCount && stat.uniqueTracksCount > 0 && (
+                  <div className="text-[9px] text-zinc-400 mt-0.5">
+                    TB {Math.round(stat.msPlayed / stat.uniqueTracksCount / 60_000)}p/bài
+                  </div>
+                )}
               </div>
-              <div className={`${compact ? 'p-2.5' : 'p-3.5'} flex-1 flex flex-col justify-center`}>
+              <div className={`${compact ? 'px-2.5 py-2' : 'px-3.5 py-2.5'} flex-1 flex flex-col justify-center`}>
                 <div className="text-[8px] uppercase tracking-wider text-zinc-400">Ngày active</div>
-                <div className={`font-black text-cyan-300 ${compact ? 'text-base' : 'text-xl'}`}>
+                <div className={`font-black text-cyan-300 leading-tight ${compact ? 'text-base' : 'text-xl'}`}>
                   {stat?.activeDaysCount ?? '—'}
                 </div>
+                {stat?.lastPlayedTs && (
+                  <div className="text-[9px] text-zinc-400 mt-0.5">
+                    Gần nhất: {formatShortDate(stat.lastPlayedTs)}
+                  </div>
+                )}
               </div>
               {typeof rankDelta === 'number' && rankDelta !== 0 && (
                 <div className={`${compact ? 'px-2.5 py-1.5' : 'px-3.5 py-2'} flex items-center justify-between`}>
-                  <span className="text-[8px] uppercase text-zinc-400">Hạng</span>
+                  <span className="text-[8px] uppercase text-zinc-400">Biến động</span>
                   <span className={`font-black text-[11px] ${rankDelta > 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
-                    {rankDelta > 0 ? `▲ +${rankDelta}` : `▼ ${rankDelta}`}
+                    {rankDelta > 0 ? `▲ +${rankDelta} hạng` : `▼ ${rankDelta} hạng`}
                   </span>
                 </div>
               )}
@@ -1969,7 +2006,13 @@ export function StoryMode({
                     plays: top1ArtistEntry.plays,
                     uniqueTracksCount: top1ArtistEntry.uniqueTracksCount,
                     firstPlayedTs: top1ArtistGlobal?.firstPlayedTs,
+                    lastPlayedTs: top1ArtistGlobal?.lastPlayedTs,
                     activeDaysCount: top1ArtistGlobal?.activeDaysCount,
+                    skippedCount: top1ArtistGlobal?.skippedCount,
+                    sharePct:
+                      totalMinutesNum > 0
+                        ? Math.round((top1ArtistEntry.msPlayed / 60_000 / totalMinutesNum) * 1000) / 10
+                        : undefined,
                   }}
                   topSongName={top1ArtistTopSong?.name ?? top1TrackEntry?.item.name}
                   topSongCover={top1ArtistTopSong?.album?.images?.[0]?.url}
@@ -2095,7 +2138,13 @@ export function StoryMode({
                           plays: entry.plays,
                           uniqueTracksCount: entry.uniqueTracksCount,
                           firstPlayedTs: globalArtist?.firstPlayedTs,
+                          lastPlayedTs: globalArtist?.lastPlayedTs,
                           activeDaysCount: globalArtist?.activeDaysCount,
+                          skippedCount: globalArtist?.skippedCount,
+                          sharePct:
+                            totalMinutesNum > 0
+                              ? Math.round((entry.msPlayed / 60_000 / totalMinutesNum) * 1000) / 10
+                              : undefined,
                         }}
                         topSongName={artistTopSong?.name}
                         topSongCover={artistTopSong?.album?.images?.[0]?.url}
