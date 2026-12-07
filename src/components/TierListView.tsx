@@ -1434,6 +1434,24 @@ export function TierListView({
             setSurveyIntensityStep(0);
           };
 
+          const pickRandomRefIdx = (which: 'quality' | 'intensity', currentRefIdx: number) => {
+            if (cap <= 2) return (currentRefIdx + 1) % cap;
+            const preferred = surveyPool
+              .map((x, i) => ({ x, i }))
+              .filter(({ x, i }) => {
+                if (i === surveyTargetIdx % cap || i === currentRefIdx) return false;
+                return which === 'quality' ? Boolean(x.meta?.tier) : x.isCalibrated;
+              })
+              .map(({ i }) => i);
+            if (preferred.length > 1 && Math.random() < 0.7) {
+              return preferred[Math.floor(Math.random() * preferred.length)];
+            }
+            const fallback = surveyPool
+              .map((_, i) => i)
+              .filter((i) => i !== surveyTargetIdx % cap && i !== currentRefIdx);
+            return fallback[Math.floor(Math.random() * fallback.length)] ?? (currentRefIdx + 1) % cap;
+          };
+
           const advanceSurveyAnchor = (which: 'quality' | 'intensity') => {
             const nextQ = which === 'quality' ? Math.min(10, surveyQualityStep + 1) : surveyQualityStep;
             const nextI = which === 'intensity' ? Math.min(10, surveyIntensityStep + 1) : surveyIntensityStep;
@@ -1445,9 +1463,9 @@ export function TierListView({
               return;
             }
             if (which === 'quality') {
-              setSurveyRefQualityIdx((i) => (i + 3) % cap);
+              setSurveyRefQualityIdx((i) => pickRandomRefIdx('quality', i));
             } else {
-              setSurveyRefIntensityIdx((i) => (i + 3) % cap);
+              setSurveyRefIntensityIdx((i) => pickRandomRefIdx('intensity', i));
             }
           };
 
@@ -1603,7 +1621,7 @@ export function TierListView({
                     <button
                       type="button"
                       onClick={() =>
-                        setSurveyRefQualityIdx((i) => (i + 1 + Math.floor(Math.random() * 10)) % cap)
+                        setSurveyRefQualityIdx((i) => pickRandomRefIdx('quality', i))
                       }
                       className="text-[10px] text-zinc-400 hover:text-white underline cursor-pointer"
                     >
@@ -1678,7 +1696,7 @@ export function TierListView({
                     <button
                       type="button"
                       onClick={() =>
-                        setSurveyRefIntensityIdx((i) => (i + 1 + Math.floor(Math.random() * 10)) % cap)
+                        setSurveyRefIntensityIdx((i) => pickRandomRefIdx('intensity', i))
                       }
                       className="text-[10px] text-zinc-400 hover:text-white underline cursor-pointer"
                     >
