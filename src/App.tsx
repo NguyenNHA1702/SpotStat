@@ -4272,8 +4272,20 @@ export function App() {
                                         : undefined) ??
                                       (primary?.id ? artistGenresMap[primary.id] : undefined) ??
                                       [];
+                                    const freq = new Map<string, number>();
+                                    Object.values(artistGenresMap).forEach((arr) => {
+                                      (arr ?? []).forEach((g) => {
+                                        const gl = g.trim().toLowerCase();
+                                        if (gl) freq.set(gl, (freq.get(gl) ?? 0) + 1);
+                                      });
+                                    });
+                                    const quickPickGenres = Array.from(freq.entries())
+                                      .sort((a, b) => b[1] - a[1])
+                                      .map(([g]) => g)
+                                      .filter((g) => !curG.includes(g))
+                                      .slice(0, 6);
                                     return (
-                                      <div className="space-y-1">
+                                      <div className="space-y-1.5">
                                         <div className="flex flex-wrap items-center gap-1">
                                           <span className="text-[9px] text-purple-300 font-bold">
                                             Thể loại (Race):
@@ -4300,6 +4312,23 @@ export function App() {
                                             </span>
                                           ))}
                                         </div>
+                                        {quickPickGenres.length > 0 && (
+                                          <div className="flex flex-wrap gap-1">
+                                            {quickPickGenres.map((g) => (
+                                              <button
+                                                key={g}
+                                                type="button"
+                                                onClick={() => {
+                                                  saveArtistGenresOverride(keys, [...curG, g]);
+                                                  setArtistGenresMap(loadCachedArtistGenres());
+                                                }}
+                                                className="px-1.5 py-0.2 rounded-full bg-white/10 hover:bg-purple-500/25 text-[9px] text-zinc-300 hover:text-purple-200 cursor-pointer"
+                                              >
+                                                + {g}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        )}
                                         <form
                                           onSubmit={(e) => {
                                             e.preventDefault();

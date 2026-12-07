@@ -204,12 +204,13 @@ export function TierListView({
   const [anchorHighUri, setAnchorHighUri] = useState<string>('');
   const [anchorSameUri, setAnchorSameUri] = useState<string>('');
 
-  // Song Survey states
+  // Song Survey states (separate 10/10 counters for Tier & Mood)
   const [surveyTargetIdx, setSurveyTargetIdx] = useState(0);
   const [surveyRefQualityIdx, setSurveyRefQualityIdx] = useState(1);
   const [surveyRefIntensityIdx, setSurveyRefIntensityIdx] = useState(2);
   const [surveyCount, setSurveyCount] = useState(0);
-  const [surveyStepCount, setSurveyStepCount] = useState(0);
+  const [surveyQualityStep, setSurveyQualityStep] = useState(0);
+  const [surveyIntensityStep, setSurveyIntensityStep] = useState(0);
   const [surveyNotice, setSurveyNotice] = useState<string | null>(null);
   const [surveyGenreInput, setSurveyGenreInput] = useState('');
 
@@ -1429,17 +1430,20 @@ export function TierListView({
             setSurveyTargetIdx(tIdx);
             setSurveyRefQualityIdx(rQ);
             setSurveyRefIntensityIdx(rI);
-            setSurveyStepCount(0);
+            setSurveyQualityStep(0);
+            setSurveyIntensityStep(0);
           };
 
           const advanceSurveyAnchor = (which: 'quality' | 'intensity') => {
-            const nextStep = surveyStepCount + 1;
-            if (nextStep >= 10) {
-              setSurveyNotice('Đã xong 10 bài mốc → Chuyển sang bài mới!');
+            const nextQ = which === 'quality' ? Math.min(10, surveyQualityStep + 1) : surveyQualityStep;
+            const nextI = which === 'intensity' ? Math.min(10, surveyIntensityStep + 1) : surveyIntensityStep;
+            setSurveyQualityStep(nextQ);
+            setSurveyIntensityStep(nextI);
+            if (nextQ >= 10 && nextI >= 10) {
+              setSurveyNotice('Đã xong 10 Tier + 10 Mood → Chuyển sang bài mới!');
               pickWeightedSurveyIndices();
               return;
             }
-            setSurveyStepCount(nextStep);
             if (which === 'quality') {
               setSurveyRefQualityIdx((i) => (i + 3) % cap);
             } else {
@@ -1509,11 +1513,14 @@ export function TierListView({
                     <ClipboardList className="w-4 h-4 text-cyan-300" />
                     Song Survey • Khảo sát Ngẫu nhiên ({surveyCount} câu)
                     <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[11px] font-mono">
-                      Mốc {surveyStepCount}/10
+                      Tier {surveyQualityStep}/10
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-cyan-400/20 border border-cyan-300/35 text-cyan-200 text-[11px] font-mono">
+                      Mood {surveyIntensityStep}/10
                     </span>
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    Tối đa 10 bài mốc cho mỗi bài (tự chuyển sang bài mới khi đủ 10). Ưu tiên 80% bài chưa cân / 20% bài đã xếp.
+                    10 bài mốc bên Tier + 10 bài mốc bên Mood (tự chuyển bài mới khi xong cả hai). Ưu tiên 80% bài chưa cân / 20% bài đã xếp.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1591,7 +1598,7 @@ export function TierListView({
                 <div className="p-4 rounded-2xl bg-black/35 border border-amber-400/25 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black uppercase tracking-wider text-amber-300">
-                      1. Bạn thấy bài này có HAY HƠN bài dưới đây không?
+                      1. Có HAY HƠN bài này không? ({surveyQualityStep}/10)
                     </span>
                     <button
                       type="button"
@@ -1666,7 +1673,7 @@ export function TierListView({
                 <div className="p-4 rounded-2xl bg-black/35 border border-cyan-400/25 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
-                      2. Độ Mạnh / Cháy so với bài này thế nào?
+                      2. Độ Mạnh / Cháy so với bài này? ({surveyIntensityStep}/10)
                     </span>
                     <button
                       type="button"
@@ -1790,80 +1797,159 @@ export function TierListView({
                   </div>
                 </div>
               </div>
-              {/* Question 4: Edit Artist Genres (Propagates to Bar Chart Race, Story & Mix) */}
-              {onUpdateArtistGenres && (
-                <div className="p-3 rounded-2xl bg-black/30 border border-purple-400/20 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                    <span className="text-purple-300 font-bold shrink-0">
-                      4. Sửa Thể loại (ảnh hưởng cả Race):
-                    </span>
-                    {(() => {
-                      const primary = target.track.artists?.[0];
-                      const keys = (target.track.artists ?? [])
-                        .flatMap((a) => [a.name.toLowerCase(), a.id ?? ''])
-                        .filter(Boolean);
-                      const curGenres =
-                        (primary?.name ? artistGenresMap[primary.name.toLowerCase()] : undefined) ??
-                        (primary?.id ? artistGenresMap[primary.id] : undefined) ??
-                        [];
-                      return (
-                        <>
-                          {curGenres.length === 0 ? (
-                            <span className="text-[11px] text-zinc-500 italic">Chưa có thể loại</span>
-                          ) : (
-                            curGenres.map((g) => (
-                              <span
-                                key={g}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/35 text-[10px] text-purple-200 font-semibold"
-                              >
-                                {g}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateArtistGenres(
-                                      keys,
-                                      curGenres.filter((x) => x !== g)
-                                    )
-                                  }
-                                  className="hover:text-rose-300 cursor-pointer"
-                                  title="Xóa thể loại này"
-                                >
-                                  <X className="w-2.5 h-2.5" />
-                                </button>
-                              </span>
-                            ))
-                          )}
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              const val = surveyGenreInput.trim().toLowerCase();
-                              if (!val) return;
-                              onUpdateArtistGenres(keys, [...curGenres, val]);
-                              setSurveyGenreInput('');
-                              setSurveyNotice(`Đã thêm thể loại "${val}" (đồng bộ Race)`);
-                            }}
-                            className="inline-flex items-center gap-1"
+              {/* Question 4: Edit Artist Genres (Existing tags, Recommended tags, or New tag -> propagates to Bar Chart Race) */}
+              {onUpdateArtistGenres && (() => {
+                const primary = target.track.artists?.[0];
+                const keys = (target.track.artists ?? [])
+                  .flatMap((a) => [a.name.toLowerCase(), a.id ?? ''])
+                  .filter(Boolean);
+                const curGenres =
+                  (primary?.name ? artistGenresMap[primary.name.toLowerCase()] : undefined) ??
+                  (primary?.id ? artistGenresMap[primary.id] : undefined) ??
+                  [];
+
+                // Count existing genres across library
+                const freq = new Map<string, number>();
+                Object.values(artistGenresMap).forEach((arr) => {
+                  (arr ?? []).forEach((g) => {
+                    const gl = g.trim().toLowerCase();
+                    if (gl) freq.set(gl, (freq.get(gl) ?? 0) + 1);
+                  });
+                });
+                const existingLibraryTags = Array.from(freq.entries())
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([g]) => g)
+                  .filter((g) => !curGenres.includes(g));
+
+                // Recommend related genres from current genres / BPM / mood
+                const recSet = new Set<string>();
+                const has = (kw: string) => curGenres.some((g) => g.includes(kw));
+                if (has('j-pop') || has('anime') || has('vocaloid')) {
+                  ['vocaloid', 'j-pop', 'j-rock', 'anime', 'electronic'].forEach((x) => recSet.add(x));
+                }
+                if (has('rock') || has('metal')) {
+                  ['rock', 'hard rock', 'alternative', 'metal', 'indie rock'].forEach((x) => recSet.add(x));
+                }
+                if (has('pop') || has('v-pop')) {
+                  ['pop', 'v-pop', 'indie pop', 'synthpop', 'r&b'].forEach((x) => recSet.add(x));
+                }
+                if ((target.mood.bpm ?? 0) >= 132 || target.effectiveEnergy >= 72) {
+                  ['edm', 'electronic', 'dance', 'hyperpop', 'drum and bass'].forEach((x) => recSet.add(x));
+                } else if (target.effectiveEnergy <= 45) {
+                  ['indie', 'lo-fi', 'acoustic', 'r&b', 'ballad'].forEach((x) => recSet.add(x));
+                }
+                for (const t of target.mood.tags) recSet.add(t);
+                const recommendedTags = Array.from(recSet)
+                  .filter((g) => !curGenres.includes(g))
+                  .slice(0, 6);
+                const existingPickList = existingLibraryTags
+                  .filter((g) => !recommendedTags.includes(g))
+                  .slice(0, 10);
+
+                return (
+                  <div className="p-3.5 rounded-2xl bg-black/30 border border-purple-400/25 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-purple-300 font-bold">
+                        4. Sửa Thể loại Nghệ sĩ (ảnh hưởng cả Bar Chart Race):
+                      </span>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const val = surveyGenreInput.trim().toLowerCase();
+                          if (!val) return;
+                          onUpdateArtistGenres(keys, [...curGenres, val]);
+                          setSurveyGenreInput('');
+                          setSurveyNotice(`Đã thêm thể loại "${val}" (đồng bộ Race)`);
+                        }}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <input
+                          type="text"
+                          value={surveyGenreInput}
+                          onChange={(e) => setSurveyGenreInput(e.target.value)}
+                          placeholder="+ nhập tag mới..."
+                          className="w-40 bg-black/50 border border-white/15 rounded-full px-2.5 py-0.5 text-[11px] text-white focus:outline-none focus:border-purple-400"
+                        />
+                        <button
+                          type="submit"
+                          className="px-2.5 py-0.5 rounded-full bg-purple-400 text-black text-[10px] font-black cursor-pointer"
+                        >
+                          Thêm mới
+                        </button>
+                      </form>
+                    </div>
+
+                    {/* Current Genres */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] text-zinc-400">Hiện tại:</span>
+                      {curGenres.length === 0 ? (
+                        <span className="text-[10px] text-zinc-500 italic">Chưa có</span>
+                      ) : (
+                        curGenres.map((g) => (
+                          <span
+                            key={g}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/25 border border-purple-400/45 text-[10px] text-purple-100 font-semibold"
                           >
-                            <input
-                              type="text"
-                              value={surveyGenreInput}
-                              onChange={(e) => setSurveyGenreInput(e.target.value)}
-                              placeholder="+ thể loại (vd: j-pop, rock)..."
-                              className="w-44 bg-black/50 border border-white/15 rounded-full px-2.5 py-0.5 text-[11px] text-white focus:outline-none focus:border-purple-400"
-                            />
+                            {g}
                             <button
-                              type="submit"
-                              className="px-2.5 py-0.5 rounded-full bg-purple-400 text-black text-[10px] font-black cursor-pointer"
+                              type="button"
+                              onClick={() =>
+                                onUpdateArtistGenres(
+                                  keys,
+                                  curGenres.filter((x) => x !== g)
+                                )
+                              }
+                              className="hover:text-rose-300 cursor-pointer"
                             >
-                              Lưu
+                              <X className="w-2.5 h-2.5" />
                             </button>
-                          </form>
-                        </>
-                      );
-                    })()}
+                          </span>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Recommended Genres */}
+                    {recommendedTags.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] text-amber-300 font-semibold">Gợi ý:</span>
+                        {recommendedTags.map((g) => (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => {
+                              onUpdateArtistGenres(keys, [...curGenres, g]);
+                              setSurveyNotice(`Đã thêm gợi ý "${g}" (đồng bộ Race)`);
+                            }}
+                            className="px-2 py-0.5 rounded-full bg-amber-400/15 hover:bg-amber-400/30 border border-amber-400/30 text-[10px] text-amber-200 cursor-pointer"
+                          >
+                            + {g}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Existing Library Genres */}
+                    {existingPickList.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] text-zinc-400">Tag hiện có:</span>
+                        {existingPickList.map((g) => (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => {
+                              onUpdateArtistGenres(keys, [...curGenres, g]);
+                              setSurveyNotice(`Đã thêm "${g}" (đồng bộ Race)`);
+                            }}
+                            className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 cursor-pointer"
+                          >
+                            + {g}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           );
         })()
