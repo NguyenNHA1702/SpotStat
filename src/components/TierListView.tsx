@@ -1,5 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Flame,
   GripVertical,
   Minus,
@@ -344,7 +346,29 @@ export function TierListView({
     if (!uri) return;
     const found = trackByUri.get(uri);
     if (!found) return;
-    saveTrackUserMeta(found.track, { tier: targetTier });
+    if (targetTier === null) {
+      saveTrackUserMeta(found.track, { tier: null });
+      return;
+    }
+    // Append to end of targetTier if moved from another tier / unranked
+    const targetList = qualityTierMap[targetTier].filter((it) => it.track.uri !== uri);
+    const minScore =
+      targetList.length > 0
+        ? Math.min(...targetList.map((it, idx) => it.meta?.ratingScore ?? 2000 - idx * 10)) - 10
+        : 2000;
+    saveTrackUserMeta(found.track, { tier: targetTier, ratingScore: minScore });
+  }
+
+  function reorderWithinQualityTier(tier: TrackTier, movingUri: string, targetIndex: number) {
+    const current = qualityTierMap[tier].map((it) => it.track);
+    const filtered = current.filter((t) => t.uri !== movingUri);
+    const movingTrack = trackByUri.get(movingUri)?.track;
+    if (!movingTrack) return;
+    const clampedIdx = Math.max(0, Math.min(filtered.length, targetIndex));
+    filtered.splice(clampedIdx, 0, movingTrack);
+    filtered.forEach((tr, idx) => {
+      saveTrackUserMeta(tr, { tier, ratingScore: 2000 - idx * 10 });
+    });
   }
 
   function handleIntensityDrop(
@@ -532,7 +556,7 @@ export function TierListView({
                         Kéo thả bài hát vào đây hoặc bấm nút S/A/B/C/D bên dưới để xếp Tier {cfg.tier}.
                       </span>
                     ) : (
-                      rows.map(({ track, meta, effectiveEnergy }) => (
+                      rows.map(({ track, meta, effectiveEnergy }, idx) => (
                         <div
                           key={track.uri}
                           draggable
@@ -540,12 +564,34 @@ export function TierListView({
                             setDraggedUri(track.uri);
                             e.dataTransfer.setData('text/plain', track.uri);
                           }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDragOverZone(`quality-card-${track.uri}`);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const uri = e.dataTransfer.getData('text/plain') || draggedUri;
+                            setDraggedUri(null);
+                            setDragOverZone(null);
+                            if (uri && uri !== track.uri) {
+                              reorderWithinQualityTier(cfg.tier, uri, idx);
+                            }
+                          }}
                           onDragEnd={() => {
                             setDraggedUri(null);
                             setDragOverZone(null);
                           }}
-                          className="p-2 rounded-xl bg-black/45 border border-white/10 hover:border-white/30 flex items-center gap-2 max-w-[270px] cursor-grab active:cursor-grabbing"
+                          className={`p-2 rounded-xl bg-black/45 border flex items-center gap-1.5 max-w-[295px] cursor-grab active:cursor-grabbing transition ${
+                            dragOverZone === `quality-card-${track.uri}`
+                              ? 'border-amber-400 ring-2 ring-amber-400/60'
+                              : 'border-white/10 hover:border-white/30'
+                          }`}
                         >
+                          <span className="text-[10px] font-black text-amber-300/90 w-4 text-center shrink-0">
+                            #{idx + 1}
+                          </span>
                           <GripVertical className="w-3 h-3 text-zinc-500 shrink-0" />
                           {track.album?.images?.[0]?.url && (
                             <img
@@ -584,14 +630,36 @@ export function TierListView({
                               ))}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => saveTrackUserMeta(track, { tier: null })}
-                            className="p-1 text-zinc-500 hover:text-rose-300 cursor-pointer shrink-0"
-                            title="Bỏ khỏi Tier"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
+                          <div className="flex flex-col gap-0.5 shrink-0">
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => reorderWithinQualityTier(cfg.tier, track.uri, idx - 1)}
+                                className="p-0.5 rounded bg-white/10 hover:bg-white/25 disabled:opacity-25 text-zinc-300 cursor-pointer"
+                                title="Đưa lên trước (hay hơn)"
+                              >
+                                <ChevronLeft className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === rows.length - 1}
+                                onClick={() => reorderWithinQualityTier(cfg.tier, track.uri, idx + 1)}
+                                className="p-0.5 rounded bg-white/10 hover:bg-white/25 disabled:opacity-25 text-zinc-300 cursor-pointer"
+                                title="Đẩy xuống sau"
+                              >
+                                <ChevronRight className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => saveTrackUserMeta(track, { tier: null })}
+                              className="p-0.5 text-zinc-500 hover:text-rose-300 cursor-pointer self-center"
+                              title="Bỏ khỏi Tier"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
                         </div>
                       ))
                     )}

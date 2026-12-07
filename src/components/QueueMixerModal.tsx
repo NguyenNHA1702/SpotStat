@@ -823,7 +823,7 @@ export function QueueMixerModal({
     <div
       className={
         embedded
-          ? 'w-full h-[calc(100vh-195px)] min-h-[620px] rounded-3xl glass-panel flex flex-col overflow-hidden border border-white/10'
+          ? 'w-full h-full rounded-2xl glass-panel flex flex-col overflow-hidden border border-white/10'
           : 'w-full max-w-6xl h-[91vh] rounded-3xl glass-panel flex flex-col overflow-hidden'
       }
       onClick={(e) => {
@@ -831,7 +831,11 @@ export function QueueMixerModal({
       }}
     >
       {/* Header */}
-      <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+      <div
+        className={`${
+          embedded ? 'px-4 py-2.5' : 'px-5 py-3.5'
+        } border-b border-white/10 flex items-center justify-between gap-3 shrink-0`}
+      >
         <div>
           <h3 className="text-base font-bold text-white chromatic-text flex items-center gap-2">
             <Layers className="w-4 h-4 text-[var(--accent-primary)]" />
@@ -1859,67 +1863,45 @@ export function QueueMixerModal({
 
                   return (
                     <div className="rounded-xl bg-white/[0.04] border border-white/10 px-3 py-2 space-y-2 shrink-0">
-                      {/* Compact Top Row */}
+                      {/* Compact Top Row (Full Mood Judge & Duel moved to Right Sidebar "Đang phát & Stat") */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         {targetTrack && nowMood ? (
-                          <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
                             {targetTrack.album?.images?.[0]?.url && (
                               <img
                                 src={targetTrack.album.images[0].url}
                                 alt={targetTrack.name}
-                                className="w-8 h-8 rounded-lg object-cover shrink-0"
+                                className="w-6 h-6 rounded object-cover shrink-0"
                               />
                             )}
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300">
-                                  {playingTrack ? 'Đang phát' : 'Bài mẫu'}
-                                </span>
-                                <span className="text-xs font-bold text-white truncate max-w-[180px]">
-                                  {targetTrack.name}
-                                </span>
-                                <span
-                                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
-                                    vibeGap
-                                      ? 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
-                                      : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
-                                  }`}
-                                >
-                                  {vibeGap ? `⚠ ${vibeGap}` : '✓ Hợp Mix'}
-                                </span>
-                              </div>
-                              <div className="text-[10px] text-zinc-400 truncate">
-                                Mood <span className="text-white font-bold">{nowMood.energy}/100</span> ({nowMood.label})
-                                {nowMood.isManual ? ' • Đã khóa tay' : ' • Tự động'}
-                                {nowAudio?.bpm ? ` • ${nowAudio.bpm} BPM` : ''}
-                              </div>
-                            </div>
+                            <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300 shrink-0">
+                              Đang phát:
+                            </span>
+                            <span className="text-xs font-bold text-white truncate max-w-[180px]">
+                              {targetTrack.name}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 ${
+                                vibeGap
+                                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
+                                  : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+                              }`}
+                            >
+                              {vibeGap ? `⚠ ${vibeGap}` : '✓ Hợp Mix'}
+                            </span>
                           </div>
                         ) : (
                           <div className="text-xs text-zinc-400">Chưa có bài đang phát</div>
                         )}
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setJudgePanelMode((m) => (m === 'now' ? 'compact' : 'now'))
-                            }
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
-                              judgePanelMode === 'now'
-                                ? 'bg-amber-400 text-black border-amber-300'
-                                : 'bg-white/10 hover:bg-white/20 text-white border-white/15'
-                            }`}
-                          >
-                            Nghĩ sao về bài này?
-                          </button>
                           {duelPool.length >= 2 && (
                             <button
                               type="button"
                               onClick={() =>
                                 setJudgePanelMode((m) => (m === 'duel' ? 'compact' : 'duel'))
                               }
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border cursor-pointer ${
                                 judgePanelMode === 'duel'
                                   ? 'bg-cyan-400 text-black border-cyan-300'
                                   : 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border-cyan-500/30'
@@ -1928,36 +1910,6 @@ export function QueueMixerModal({
                               <Swords className="w-3 h-3" />
                               So sánh 2 bài ({duelCount})
                             </button>
-                          )}
-                          {targetTrack && nowMood && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextE = Math.max(0, Math.min(100, nowMood.energy - 8));
-                                  saveTrackUserMeta(targetTrack, {
-                                    manualEnergy: nextE,
-                                    manualMood: nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
-                                  });
-                                }}
-                                className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10px] font-bold border border-cyan-500/30 cursor-pointer"
-                              >
-                                Nhẹ -8
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextE = Math.max(0, Math.min(100, nowMood.energy + 8));
-                                  saveTrackUserMeta(targetTrack, {
-                                    manualEnergy: nextE,
-                                    manualMood: nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
-                                  });
-                                }}
-                                className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-bold border border-rose-500/30 cursor-pointer"
-                              >
-                                Mạnh +8
-                              </button>
-                            </>
                           )}
                         </div>
                       </div>

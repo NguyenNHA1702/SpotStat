@@ -36,6 +36,7 @@ import {
   User as UserIcon,
   Users,
   Wand2,
+  Waves,
   X,
 } from 'lucide-react';
 import type { ArtistStatEntry, HistoryStats, ScreenTimeStats, TrackStatEntry, YearlySummaryItem } from './types/history';
@@ -89,8 +90,13 @@ import { QueueMixerModal } from './components/QueueMixerModal';
 import { TierListView } from './components/TierListView';
 import { LyricsView } from './components/LyricsView';
 import { estimateTrackMood, getSkipMetrics, getTrackTags } from './lib/mixAnalysis';
-import { getTrackAudioKey, useAudioAnalysisCache } from './lib/audioWaveform';
 import {
+  analyzeSingleTrackAudio,
+  getTrackAudioKey,
+  useAudioAnalysisCache,
+} from './lib/audioWaveform';
+import {
+  applyRelativeEnergyComparison,
   getTrackUserMeta,
   saveTrackUserMeta,
   useTrackUserMetaMap,
@@ -168,6 +174,29 @@ export function App() {
   const [artistImagesCache, setArtistImagesCache] = useState<Record<string, string>>({});
   const [modalTarget, setModalTarget] = useState<InspectorModalTarget>(null);
   const [queueMixerOpen, setQueueMixerOpen] = useState(false);
+
+  // Right-sidebar Now-Playing Mood Judge & Comparison state
+  const [prevPlayingTrack, setPrevPlayingTrack] = useState<SpotifyTrackItem | null>(null);
+  const lastPlayingTrackRef = useRef<SpotifyTrackItem | null>(null);
+  const [nowJudgePanel, setNowJudgePanel] = useState<'none' | 'mood' | 'duel'>('mood');
+  const [remeasuringNow, setRemeasuringNow] = useState(false);
+  const [nowTagInput, setNowTagInput] = useState('');
+  const [sidebarDuelPair, setSidebarDuelPair] = useState<[number, number]>([0, 1]);
+  const [sidebarDuelCount, setSidebarDuelCount] = useState(0);
+
+  useEffect(() => {
+    const cur = playback?.item ?? selectedTrack ?? null;
+    if (
+      lastPlayingTrackRef.current &&
+      cur?.uri &&
+      lastPlayingTrackRef.current.uri !== cur.uri
+    ) {
+      setPrevPlayingTrack(lastPlayingTrackRef.current);
+    }
+    if (cur) {
+      lastPlayingTrackRef.current = cur;
+    }
+  }, [playback?.item, selectedTrack]);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightOpen, setRightOpen] = useState(true);
   const [rightTab, setRightTab] = useState<'now' | 'lyrics'>('now');
@@ -1932,9 +1961,14 @@ export function App() {
         </aside>
 
         {/* Center Main Stage */}
-        <main className="flex-1 glass-panel rounded-[var(--radius-card)] overflow-y-auto min-w-0 relative">
-          {/* Gradient Hero Banner */}
-          <div className={`bg-gradient-to-b ${heroMeta[view].gradient} px-6 pt-6 pb-5 border-b border-white/[0.04]`}>
+        <main
+          className={`flex-1 glass-panel rounded-[var(--radius-card)] min-w-0 relative ${
+            view === 'mixer' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto'
+          }`}
+        >
+          {/* Gradient Hero Banner (hidden in Mix Studio so Mix fits screen without vertical scroll) */}
+          {view !== 'mixer' && (
+            <div className={`bg-gradient-to-b ${heroMeta[view].gradient} px-6 pt-6 pb-5 border-b border-white/[0.04]`}>
             <div className="flex flex-col sm:flex-row sm:items-end gap-5">
               <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-2xl shadow-[0_18px_40px_rgba(0,0,0,0.45)] ring-1 ring-white/10 bg-gradient-to-br from-[var(--accent-primary)] via-fuchsia-600 to-indigo-700 flex items-center justify-center shrink-0 overflow-hidden">
                 {view === 'playlist' && selectedPlaylist?.images?.[0]?.url ? (
@@ -2271,6 +2305,7 @@ export function App() {
               )}
             </div>
           </div>
+          )}
 
           {error && (
             <div className="mx-6 mb-4 p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-xs flex items-center justify-between gap-3">
@@ -2297,7 +2332,11 @@ export function App() {
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="px-6 pt-4 pb-24 space-y-6"
+            className={
+              view === 'mixer'
+                ? 'flex-1 min-h-0 p-2 flex flex-col'
+                : 'px-6 pt-4 pb-24 space-y-6'
+            }
           >
             {/* Tracks & Playlist Semantic Sortable Table */}
             {(view === 'tracks' || view === 'playlist') && (
@@ -3916,7 +3955,7 @@ export function App() {
                           </div>
                         </div>
 
-                        {/* Quick Judge Mood & Tier + Playlist Fit */}
+                        {/* Integrated Now-Playing Mood Judge (Image 2: Reasons, Recalc, Slider, Prev-Track & Duel) */}
                         {(() => {
                           const nowMeta = getTrackUserMeta(playingTrack, userMetaMap);
                           const nowSkip = getSkipMetrics(playingTrack, historyStats);
@@ -3926,15 +3965,66 @@ export function App() {
                             audio: nowAudio,
                             userMeta: nowMeta,
                           });
+
+                          const prevRefTrack =
+                            prevPlayingTrack && prevPlayingTrack.uri !== playingTrack.uri
+                              ? prevPlayingTrack
+                              : topTracks.find((x) => x.uri !== playingTrack.uri) ?? null;
+                          const prevRefMood = prevRefTrack
+                            ? estimateTrackMood(
+                                prevRefTrack,
+                                getTrackTags(
+                                  prevRefTrack,
+                                  artistGenresMap,
+                                  getTrackUserMeta(prevRefTrack, userMetaMap)
+                                ),
+                                getSkipMetrics(prevRefTrack, historyStats),
+                                {
+                                  audio: audioCache[getTrackAudioKey(prevRefTrack)],
+                                  userMeta: getTrackUserMeta(prevRefTrack, userMetaMap),
+                                }
+                              )
+                            : null;
+
+                          const duelPool = topTracks.length >= 2 ? topTracks : likedTracks;
+                          const duelA = duelPool[sidebarDuelPair[0] % Math.max(1, duelPool.length)];
+                          const duelB = duelPool[sidebarDuelPair[1] % Math.max(1, duelPool.length)];
+                          const getMoodFor = (tr: SpotifyTrackItem) =>
+                            estimateTrackMood(
+                              tr,
+                              getTrackTags(tr, artistGenresMap, getTrackUserMeta(tr, userMetaMap)),
+                              getSkipMetrics(tr, historyStats),
+                              {
+                                audio: audioCache[getTrackAudioKey(tr)],
+                                userMeta: getTrackUserMeta(tr, userMetaMap),
+                              }
+                            );
+                          const pickSidebarDuel = (preferNow = false) => {
+                            if (duelPool.length < 2) return;
+                            const cap = Math.min(duelPool.length, 50);
+                            let a = Math.floor(Math.random() * cap);
+                            if (preferNow) {
+                              const idx = duelPool.findIndex((x) => x.uri === playingTrack.uri);
+                              if (idx >= 0) a = idx;
+                            }
+                            let b = Math.floor(Math.random() * cap);
+                            if (b === a) b = (a + 1) % duelPool.length;
+                            setSidebarDuelPair([a, b]);
+                          };
+
                           return (
-                            <div className="p-2.5 rounded-xl bg-black/30 border border-white/[0.08] space-y-2">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-zinc-400 font-semibold">
-                                  Mood: <span className="text-white">{nowMood.energy}/100</span> ({nowMood.label})
+                            <div className="p-2.5 rounded-xl bg-black/35 border border-white/[0.08] space-y-2">
+                              {/* Top status + toggles */}
+                              <div className="flex items-center justify-between gap-1 text-[10px]">
+                                <span className="text-zinc-300 font-semibold truncate">
+                                  Mood:{' '}
+                                  <span className="text-white font-bold">{nowMood.energy}/100</span>{' '}
+                                  ({nowMood.label})
+                                  {nowMood.isManual ? ' • Khóa' : ''}
                                 </span>
                                 {view === 'playlist' && selectedPlaylist && (
                                   <span
-                                    className={`px-1.5 py-0.5 rounded-full font-bold ${
+                                    className={`px-1.5 py-0.5 rounded-full font-bold shrink-0 ${
                                       playlistTracks.some((t) => t.uri === playingTrack.uri)
                                         ? 'bg-emerald-500/20 text-emerald-300'
                                         : 'bg-white/10 text-zinc-300'
@@ -3946,6 +4036,39 @@ export function App() {
                                   </span>
                                 )}
                               </div>
+
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setNowJudgePanel((p) => (p === 'mood' ? 'none' : 'mood'))
+                                  }
+                                  className={`flex-1 py-1 px-1.5 rounded-lg text-[10px] font-bold cursor-pointer ${
+                                    nowJudgePanel === 'mood'
+                                      ? 'bg-amber-400 text-black'
+                                      : 'bg-white/10 text-zinc-200 hover:bg-white/20'
+                                  }`}
+                                >
+                                  Nghĩ sao về bài này?
+                                </button>
+                                {duelPool.length >= 2 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setNowJudgePanel((p) => (p === 'duel' ? 'none' : 'duel'))
+                                    }
+                                    className={`py-1 px-2 rounded-lg text-[10px] font-bold cursor-pointer ${
+                                      nowJudgePanel === 'duel'
+                                        ? 'bg-cyan-400 text-black'
+                                        : 'bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                                    }`}
+                                  >
+                                    So sánh ({sidebarDuelCount})
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* Quick -8 / +8 & Tier S/A/B/C/D */}
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
@@ -3953,7 +4076,8 @@ export function App() {
                                     const nextE = Math.max(0, Math.min(100, nowMood.energy - 8));
                                     saveTrackUserMeta(playingTrack, {
                                       manualEnergy: nextE,
-                                      manualMood: nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
+                                      manualMood:
+                                        nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
                                     });
                                   }}
                                   className="flex-1 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10px] font-bold cursor-pointer"
@@ -3966,7 +4090,8 @@ export function App() {
                                     const nextE = Math.max(0, Math.min(100, nowMood.energy + 8));
                                     saveTrackUserMeta(playingTrack, {
                                       manualEnergy: nextE,
-                                      manualMood: nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
+                                      manualMood:
+                                        nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
                                     });
                                   }}
                                   className="flex-1 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-bold cursor-pointer"
@@ -3974,6 +4099,7 @@ export function App() {
                                   Mạnh +8
                                 </button>
                               </div>
+
                               <div className="flex items-center justify-between gap-1">
                                 {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((tier) => (
                                   <button
@@ -3990,6 +4116,231 @@ export function App() {
                                   </button>
                                 ))}
                               </div>
+
+                              {/* Expanded Mood Judge (Image 2) */}
+                              {nowJudgePanel === 'mood' && (
+                                <div className="pt-2 border-t border-white/10 space-y-2">
+                                  {/* Reasons */}
+                                  <div className="flex flex-wrap gap-1">
+                                    {(nowMood.reasons.length > 0
+                                      ? nowMood.reasons
+                                      : ['Ước lượng mặc định']
+                                    ).map((r) => (
+                                      <span
+                                        key={r}
+                                        className="px-1.5 py-0.5 rounded bg-black/50 border border-white/10 text-[9px] text-zinc-300"
+                                      >
+                                        {r}
+                                      </span>
+                                    ))}
+                                  </div>
+
+                                  {/* Validate / Recalculate / Re-measure */}
+                                  <div className="grid grid-cols-3 gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        saveTrackUserMeta(playingTrack, {
+                                          manualEnergy: nowMood.energy,
+                                          manualMood:
+                                            nowMood.energy >= 68
+                                              ? 'peak'
+                                              : nowMood.energy >= 42
+                                                ? 'mid'
+                                                : 'chill',
+                                        })
+                                      }
+                                      className="py-1 px-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[9px] font-bold border border-emerald-400/30 cursor-pointer"
+                                      title="Khóa Mood hiện tại là hợp lý"
+                                    >
+                                      ✓ Hợp lý
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        saveTrackUserMeta(playingTrack, {
+                                          manualEnergy: null,
+                                          manualMood: null,
+                                        })
+                                      }
+                                      className="py-1 px-1 rounded bg-white/10 hover:bg-white/20 text-zinc-200 text-[9px] font-semibold cursor-pointer"
+                                      title="Tính lại tự động từ Genre/BPM/Audio"
+                                    >
+                                      ↺ Tính lại
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={remeasuringNow}
+                                      onClick={async () => {
+                                        setRemeasuringNow(true);
+                                        await analyzeSingleTrackAudio(playingTrack).catch(() => null);
+                                        setRemeasuringNow(false);
+                                      }}
+                                      className="py-1 px-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 text-[9px] font-bold border border-cyan-400/30 disabled:opacity-50 cursor-pointer inline-flex items-center justify-center gap-0.5"
+                                      title="Đo lại sóng âm 30s (BPM & dBFS)"
+                                    >
+                                      <Waves className="w-2.5 h-2.5" />
+                                      {remeasuringNow ? '...' : 'Đo sóng'}
+                                    </button>
+                                  </div>
+
+                                  {/* Intensity Slider + Quick Tag */}
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={100}
+                                      value={nowMood.energy}
+                                      onChange={(e) => {
+                                        const v = Number(e.target.value);
+                                        saveTrackUserMeta(playingTrack, {
+                                          manualEnergy: v,
+                                          manualMood: v >= 68 ? 'peak' : v >= 42 ? 'mid' : 'chill',
+                                        });
+                                      }}
+                                      className="flex-1 accent-[var(--accent-primary)] cursor-pointer"
+                                    />
+                                    <span className="text-[10px] font-mono font-bold text-amber-300 w-6 text-right">
+                                      {nowMood.energy}
+                                    </span>
+                                  </div>
+
+                                  <form
+                                    onSubmit={(e) => {
+                                      e.preventDefault();
+                                      const t = nowTagInput.trim().toLowerCase();
+                                      if (!t) return;
+                                      const existing = nowMeta?.customTags ?? [];
+                                      if (!existing.includes(t)) {
+                                        saveTrackUserMeta(playingTrack, {
+                                          customTags: [...existing, t],
+                                        });
+                                      }
+                                      setNowTagInput('');
+                                    }}
+                                  >
+                                    <input
+                                      type="text"
+                                      value={nowTagInput}
+                                      onChange={(e) => setNowTagInput(e.target.value)}
+                                      placeholder="+ tag cho bài này (Enter)..."
+                                      className="w-full bg-black/50 border border-white/10 rounded-md px-2 py-1 text-[10px] text-white focus:outline-none focus:border-white/30"
+                                    />
+                                  </form>
+
+                                  {/* Compare vs Previous Track */}
+                                  {prevRefTrack && prevRefMood && (
+                                    <div className="p-2 rounded-lg bg-black/40 border border-white/[0.06] space-y-1.5">
+                                      <div className="text-[9px] text-zinc-400 truncate">
+                                        So với bài trước:{' '}
+                                        <span className="text-white font-semibold">
+                                          {prevRefTrack.name}
+                                        </span>{' '}
+                                        ({prevRefMood.energy}/100)
+                                      </div>
+                                      <div className="grid grid-cols-5 gap-1">
+                                        {[
+                                          { label: '+15', title: 'Mạnh hơn hẳn', delta: 15, cls: 'bg-rose-500/20 text-rose-200' },
+                                          { label: '+7', title: 'Mạnh hơn', delta: 7, cls: 'bg-amber-500/20 text-amber-200' },
+                                          { label: '=', title: 'Ngang lực', delta: 0, cls: 'bg-white/10 text-white' },
+                                          { label: '-7', title: 'Nhẹ hơn', delta: -7, cls: 'bg-cyan-500/20 text-cyan-200' },
+                                          { label: '-15', title: 'Nhẹ hơn hẳn', delta: -15, cls: 'bg-indigo-500/20 text-indigo-200' },
+                                        ].map((opt) => (
+                                          <button
+                                            key={opt.label}
+                                            type="button"
+                                            title={opt.title}
+                                            onClick={() =>
+                                              applyRelativeEnergyComparison(
+                                                playingTrack,
+                                                nowMood.energy,
+                                                prevRefMood.energy,
+                                                opt.delta
+                                              )
+                                            }
+                                            className={`py-1 rounded text-[9px] font-bold cursor-pointer hover:brightness-125 ${opt.cls}`}
+                                          >
+                                            {opt.label}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Mini Pairwise Duel right inside Now Playing */}
+                              {nowJudgePanel === 'duel' &&
+                                duelA &&
+                                duelB &&
+                                duelA.uri !== duelB.uri && (() => {
+                                  const mA = getMoodFor(duelA);
+                                  const mB = getMoodFor(duelB);
+                                  return (
+                                    <div className="pt-2 border-t border-white/10 space-y-2 text-[10px]">
+                                      <div className="flex items-center justify-between">
+                                        <span className="font-bold text-cyan-300">
+                                          So sánh 2 bài
+                                        </span>
+                                        <div className="flex gap-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => pickSidebarDuel(true)}
+                                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 text-[9px] cursor-pointer"
+                                          >
+                                            Bài này
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => pickSidebarDuel(false)}
+                                            className="px-1.5 py-0.5 rounded bg-white/10 text-zinc-200 text-[9px] cursor-pointer"
+                                          >
+                                            Đổi cặp
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <div className="space-y-1">
+                                        <div className="p-1.5 rounded bg-cyan-500/10 border border-cyan-400/25 truncate">
+                                          <span className="font-bold text-cyan-300">A:</span>{' '}
+                                          {duelA.name}{' '}
+                                          <span className="text-amber-300 font-mono">({mA.energy})</span>
+                                        </div>
+                                        <div className="p-1.5 rounded bg-rose-500/10 border border-rose-400/25 truncate">
+                                          <span className="font-bold text-rose-300">B:</span>{' '}
+                                          {duelB.name}{' '}
+                                          <span className="text-amber-300 font-mono">({mB.energy})</span>
+                                        </div>
+                                      </div>
+                                      <div className="grid grid-cols-5 gap-1">
+                                        {[
+                                          { label: 'A+15', delta: 15, cls: 'bg-rose-500/20 text-rose-200' },
+                                          { label: 'A+7', delta: 7, cls: 'bg-amber-500/20 text-amber-200' },
+                                          { label: '=', delta: 0, cls: 'bg-white/10 text-white' },
+                                          { label: 'A-7', delta: -7, cls: 'bg-cyan-500/20 text-cyan-200' },
+                                          { label: 'A-15', delta: -15, cls: 'bg-indigo-500/20 text-indigo-200' },
+                                        ].map((opt) => (
+                                          <button
+                                            key={opt.label}
+                                            type="button"
+                                            onClick={() => {
+                                              applyRelativeEnergyComparison(
+                                                duelA,
+                                                mA.energy,
+                                                mB.energy,
+                                                opt.delta
+                                              );
+                                              setSidebarDuelCount((c) => c + 1);
+                                              pickSidebarDuel(false);
+                                            }}
+                                            className={`py-1 rounded text-[9px] font-bold cursor-pointer ${opt.cls}`}
+                                          >
+                                            {opt.label}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
                             </div>
                           );
                         })()}
