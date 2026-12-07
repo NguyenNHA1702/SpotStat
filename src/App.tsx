@@ -86,12 +86,28 @@ import { MiniMode } from './components/MiniMode';
 import { THEME_PRESETS, ThemeSettingsPanel } from './components/ThemeSettingsPanel';
 import { InspectorModal, type InspectorModalTarget } from './components/InspectorModal';
 import { QueueMixerModal } from './components/QueueMixerModal';
+import { TierListView } from './components/TierListView';
 import { LyricsView } from './components/LyricsView';
 import { estimateTrackMood, getSkipMetrics, getTrackTags } from './lib/mixAnalysis';
 import { getTrackAudioKey, useAudioAnalysisCache } from './lib/audioWaveform';
-import { getTrackUserMeta, useTrackUserMetaMap } from './lib/userTrackMeta';
+import {
+  getTrackUserMeta,
+  saveTrackUserMeta,
+  useTrackUserMetaMap,
+  type TrackTier,
+} from './lib/userTrackMeta';
 
-type ActiveView = 'tracks' | 'artists' | 'playlists' | 'story' | 'race' | 'data' | 'playlist' | 'themes';
+type ActiveView =
+  | 'tracks'
+  | 'artists'
+  | 'playlists'
+  | 'mixer'
+  | 'tierlist'
+  | 'story'
+  | 'race'
+  | 'data'
+  | 'playlist'
+  | 'themes';
 type TrackSortKey = 'rank' | 'title' | 'plays' | 'minutes' | 'first' | 'last' | 'duration';
 type ArtistSortKey = 'rank' | 'name' | 'tracksCount' | 'minutes' | 'first' | 'last';
 
@@ -824,7 +840,7 @@ export function App() {
   }
 
   async function handleBulkPlayNow() {
-    const list = getSelectedOrderedUris().slice(0, 200);
+    const list = getSelectedOrderedUris().slice(0, 500);
     if (list.length === 0) return;
     await handlePlayTracks(list);
     setNotice(
@@ -835,7 +851,7 @@ export function App() {
 
   async function handleBulkAddToQueue() {
     if (!tokens || selectedUris.size === 0) return;
-    const list = getSelectedOrderedUris().slice(0, 80);
+    const list = getSelectedOrderedUris();
     setBulkBusy(true);
     setError(null);
     try {
@@ -1464,7 +1480,7 @@ export function App() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'q') {
         e.preventDefault();
-        setQueueMixerOpen((v) => !v);
+        setView((v) => (v === 'mixer' ? 'playlists' : 'mixer'));
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'm') {
@@ -1641,8 +1657,18 @@ export function App() {
     },
     playlists: {
       title: 'Playlists của bạn',
-      subtitle: `${playlists.length} playlists đã tải • Bấm Mix Queue để trộn nhiều playlist phát ngay`,
+      subtitle: `${playlists.length} playlists đã tải • Mở Mix Studio để trộn nhiều playlist phát ngay`,
       gradient: 'from-[#1d4ed8] via-[#1e1b4b]/80 to-[var(--bg-surface)]',
+    },
+    mixer: {
+      title: 'Mix Playlist Studio',
+      subtitle: 'Trộn nhiều nguồn, giới hạn theo số bài hoặc thời lượng, bù Mood thông minh & lọc đa Tag',
+      gradient: 'from-[#9d174d] via-[#1e1b4b]/80 to-[var(--bg-surface)]',
+    },
+    tierlist: {
+      title: 'Music Tier List & So sánh',
+      subtitle: 'Xếp hạng S / A / B / C / D, chấm sao & đối đầu 2 bài để cân chỉnh hay hơn hay mạnh/nhẹ hơn',
+      gradient: 'from-[#b45309] via-[#311042]/80 to-[var(--bg-surface)]',
     },
     story: {
       title: 'Recap Story',
@@ -1680,7 +1706,9 @@ export function App() {
   }> = [
     { id: 'tracks', label: 'Top Tracks', sub: 'Lượt nghe & Thời gian', icon: ListMusic, color: 'from-pink-500 to-rose-600' },
     { id: 'artists', label: 'Top Artists', sub: 'Số bài, Phút, Ngày', icon: Users, color: 'from-teal-400 to-emerald-600' },
-    { id: 'playlists', label: 'Playlists', sub: `${playlists.length} danh sách • Mix`, icon: Layers, color: 'from-blue-500 to-indigo-600' },
+    { id: 'playlists', label: 'Playlists', sub: `${playlists.length} danh sách`, icon: Layers, color: 'from-blue-500 to-indigo-600' },
+    { id: 'mixer', label: 'Mix Studio', sub: 'Trộn Queue & Bù Mood', icon: Wand2, color: 'from-pink-500 to-amber-500' },
+    { id: 'tierlist', label: 'Tier List', sub: 'S/A/B/C/D & So sánh 2 bài', icon: Trophy, color: 'from-amber-400 to-rose-500' },
     { id: 'story', label: 'Recap Story', sub: 'Wrapped + Explosion', icon: Sparkles, color: 'from-fuchsia-500 to-purple-600' },
     { id: 'race', label: 'Bar Chart Race', sub: 'Timeline theo tháng', icon: Trophy, color: 'from-amber-400 to-orange-600' },
     { id: 'data', label: 'Screen Time', sub: 'Giờ, % & Lịch sử năm', icon: Database, color: 'from-emerald-400 to-cyan-600' },
@@ -3415,11 +3443,11 @@ export function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setQueueMixerOpen(true)}
+                    onClick={() => setView('mixer')}
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[var(--accent-primary)] text-black text-xs font-bold hover:brightness-110 cursor-pointer shadow-lg"
                   >
                     <Layers className="w-3.5 h-3.5" />
-                    Mix Nhiều Playlist → Queue (Ctrl+Q)
+                    Mở Mix Studio → Queue (Ctrl+Q)
                   </button>
                 </div>
 
@@ -3561,6 +3589,44 @@ export function App() {
               </div>
             )}
 
+            {view === 'mixer' && (
+              <QueueMixerModal
+                open={true}
+                embedded={true}
+                onClose={() => setView('playlists')}
+                clientId={clientId}
+                tokens={tokens}
+                playlists={playlists}
+                topTracks={topTracks}
+                likedTracks={likedTracks}
+                playingTrack={playback?.item ?? selectedTrack ?? topTracks[0] ?? null}
+                pinnedPlaylistIds={pinnedPlaylistIds}
+                historyStats={historyStats}
+                artistGenresMap={artistGenresMap}
+                onLoadLikedSongs={() => loadLikedSongs(false)}
+                onTokensUpdated={setTokens}
+                onSuccessNotice={(msg) => {
+                  setNotice(msg);
+                  setTimeout(() => setNotice(null), 4000);
+                }}
+                onCreatedPlaylist={(pl) => {
+                  setPlaylists((prev) => [pl, ...prev]);
+                }}
+              />
+            )}
+
+            {view === 'tierlist' && (
+              <TierListView
+                topTracks={topTracks}
+                likedTracks={likedTracks}
+                playingTrack={playback?.item ?? selectedTrack ?? topTracks[0] ?? null}
+                historyStats={historyStats}
+                artistGenresMap={artistGenresMap}
+                onPlayTrack={(uri) => void handlePlayTracks([uri])}
+                onPlayTrackList={(uris) => void handlePlayTracks(uris)}
+              />
+            )}
+
             {view === 'story' && (
               <StoryMode
                 user={user}
@@ -3630,7 +3696,7 @@ export function App() {
                   disabled={bulkBusy}
                   onClick={() => void handleBulkPlayNow()}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-400 text-black text-xs font-bold hover:brightness-110 disabled:opacity-40 cursor-pointer"
-                  title="Phát ngay các bài đã chọn (tối đa 200 bài)"
+                  title="Phát ngay các bài đã chọn (tối đa 500 bài)"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   Phát ngay
@@ -3640,7 +3706,7 @@ export function App() {
                   disabled={bulkBusy}
                   onClick={() => void handleBulkAddToQueue()}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
-                  title="Nối tiếp vào hàng đợi Queue đang phát (tối đa 80 bài)"
+                  title="Nối toàn bộ các bài đã chọn vào hàng đợi Queue đang phát"
                 >
                   <ListPlus className="w-3.5 h-3.5" />
                   + Add to Queue
@@ -3849,6 +3915,84 @@ export function App() {
                             </div>
                           </div>
                         </div>
+
+                        {/* Quick Judge Mood & Tier + Playlist Fit */}
+                        {(() => {
+                          const nowMeta = getTrackUserMeta(playingTrack, userMetaMap);
+                          const nowSkip = getSkipMetrics(playingTrack, historyStats);
+                          const nowAudio = audioCache[getTrackAudioKey(playingTrack)];
+                          const nowTags = getTrackTags(playingTrack, artistGenresMap, nowMeta);
+                          const nowMood = estimateTrackMood(playingTrack, nowTags, nowSkip, {
+                            audio: nowAudio,
+                            userMeta: nowMeta,
+                          });
+                          return (
+                            <div className="p-2.5 rounded-xl bg-black/30 border border-white/[0.08] space-y-2">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="text-zinc-400 font-semibold">
+                                  Mood: <span className="text-white">{nowMood.energy}/100</span> ({nowMood.label})
+                                </span>
+                                {view === 'playlist' && selectedPlaylist && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-full font-bold ${
+                                      playlistTracks.some((t) => t.uri === playingTrack.uri)
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : 'bg-white/10 text-zinc-300'
+                                    }`}
+                                  >
+                                    {playlistTracks.some((t) => t.uri === playingTrack.uri)
+                                      ? 'Trong list'
+                                      : 'Ngoài list'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextE = Math.max(0, Math.min(100, nowMood.energy - 8));
+                                    saveTrackUserMeta(playingTrack, {
+                                      manualEnergy: nextE,
+                                      manualMood: nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
+                                    });
+                                  }}
+                                  className="flex-1 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10px] font-bold cursor-pointer"
+                                >
+                                  Nhẹ -8
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextE = Math.max(0, Math.min(100, nowMood.energy + 8));
+                                    saveTrackUserMeta(playingTrack, {
+                                      manualEnergy: nextE,
+                                      manualMood: nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
+                                    });
+                                  }}
+                                  className="flex-1 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-bold cursor-pointer"
+                                >
+                                  Mạnh +8
+                                </button>
+                              </div>
+                              <div className="flex items-center justify-between gap-1">
+                                {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((tier) => (
+                                  <button
+                                    key={tier}
+                                    type="button"
+                                    onClick={() => saveTrackUserMeta(playingTrack, { tier })}
+                                    className={`flex-1 py-0.5 rounded text-[10px] font-black cursor-pointer ${
+                                      nowMeta?.tier === tier
+                                        ? 'bg-amber-400 text-black'
+                                        : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                                    }`}
+                                  >
+                                    {tier}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     ) : (
                       <div className="text-xs text-zinc-400">
@@ -3962,6 +4106,7 @@ export function App() {
         playlists={playlists}
         topTracks={topTracks}
         likedTracks={likedTracks}
+        playingTrack={playback?.item ?? selectedTrack ?? topTracks[0] ?? null}
         pinnedPlaylistIds={pinnedPlaylistIds}
         historyStats={historyStats}
         artistGenresMap={artistGenresMap}

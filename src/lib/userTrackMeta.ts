@@ -2,11 +2,15 @@ import { useEffect, useState } from 'react';
 import type { SpotifyTrackItem } from '../types/recap';
 
 export type ManualMoodBucket = 'peak' | 'mid' | 'chill';
+export type TrackTier = 'S' | 'A' | 'B' | 'C' | 'D';
 
 export interface TrackUserMeta {
   customTags: string[];
   manualMood?: ManualMoodBucket | null;
   manualEnergy?: number | null;
+  tier?: TrackTier | null;
+  stars?: number | null; // 1..5
+  ratingScore?: number | null; // Elo-style pairwise preference score (default 1000)
   updatedAt: number;
 }
 
@@ -59,13 +63,20 @@ export function saveTrackUserMeta(
     manualMood: update.manualMood !== undefined ? update.manualMood : prev.manualMood ?? null,
     manualEnergy:
       update.manualEnergy !== undefined ? update.manualEnergy : prev.manualEnergy ?? null,
+    tier: update.tier !== undefined ? update.tier : prev.tier ?? null,
+    stars: update.stars !== undefined ? update.stars : prev.stars ?? null,
+    ratingScore:
+      update.ratingScore !== undefined ? update.ratingScore : prev.ratingScore ?? null,
     updatedAt: Date.now(),
   };
 
   if (
     nextEntry.customTags.length === 0 &&
     !nextEntry.manualMood &&
-    nextEntry.manualEnergy === null
+    nextEntry.manualEnergy === null &&
+    !nextEntry.tier &&
+    !nextEntry.stars &&
+    nextEntry.ratingScore === null
   ) {
     delete all[key];
   } else {
@@ -79,6 +90,57 @@ export function saveTrackUserMeta(
   }
   window.dispatchEvent(new CustomEvent(EVENT_NAME));
   return all;
+}
+
+export function scoreToTier(score: number): TrackTier {
+  if (score >= 1080) return 'S';
+  if (score >= 1030) return 'A';
+  if (score >= 975) return 'B';
+  if (score >= 930) return 'C';
+  return 'D';
+}
+
+export function applyPairwisePreference(
+  trackA: SpotifyTrackItem,
+  trackB: SpotifyTrackItem,
+  winner: 'A' | 'B' | 'tie'
+) {
+  const metaA = getTrackUserMeta(trackA);
+  const metaB = getTrackUserMeta(trackB);
+  const ra = metaA?.ratingScore ?? 1000;
+  const rb = metaB?.ratingScore ?? 1000;
+  const expectedA = 1 / (1 + Math.pow(10, (rb - ra) / 400));
+  const actualA = winner === 'A' ? 1 : winner === 'B' ? 0 : 0.5;
+  const k = 32;
+  const nextA = Math.round(ra + k * (actualA - expectedA));
+  const nextB = Math.round(rb + k * ((1 - actualA) - (1 - expectedA)));
+
+  saveTrackUserMeta(trackA, {
+    ratingScore: nextA,
+    tier: metaA?.tier ?? scoreToTier(nextA),
+  });
+  saveTrackUserMeta(trackB, {
+    ratingScore: nextB,
+    tier: metaB?.tier ?? scoreToTier(nextB),
+  });
+}
+
+export function applyRelativeEnergyComparison(
+  targetTrack: SpotifyTrackItem,
+  targetCurEnergy: number,
+  refEnergy: number,
+  deltaFromRef: number
+) {
+  const nextEnergy = Math.max(8, Math.min(98, Math.round(refEnergy + deltaFromRef)));
+  // Blend slightly if target already had an extreme score in same direction
+  const finalEnergy =
+    deltaFromRef === 0 ? Math.round((targetCurEnergy + refEnergy) / 2) : nextEnergy;
+  const manualMood: ManualMoodBucket =
+    finalEnergy >= 66 ? 'peak' : finalEnergy <= 42 ? 'chill' : 'mid';
+  saveTrackUserMeta(targetTrack, {
+    manualEnergy: finalEnergy,
+    manualMood,
+  });
 }
 
 export function useTrackUserMetaMap(): Record<string, TrackUserMeta> {

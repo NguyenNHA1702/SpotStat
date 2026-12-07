@@ -63,16 +63,19 @@ import {
   saveTrackUserMeta,
   useTrackUserMetaMap,
   type ManualMoodBucket,
+  type TrackTier,
 } from '../lib/userTrackMeta';
 
 interface QueueMixerModalProps {
   open: boolean;
+  embedded?: boolean;
   onClose: () => void;
   clientId: string;
   tokens: AuthTokens;
   playlists: SpotifyPlaylistItem[];
   topTracks: SpotifyTrackItem[];
   likedTracks?: SpotifyTrackItem[];
+  playingTrack?: SpotifyTrackItem | null;
   pinnedPlaylistIds?: Set<string>;
   historyStats?: HistoryStats | null;
   artistGenresMap?: Record<string, string[]>;
@@ -84,12 +87,14 @@ interface QueueMixerModalProps {
 
 export function QueueMixerModal({
   open,
+  embedded = false,
   onClose,
   clientId,
   tokens,
   playlists,
   topTracks,
   likedTracks = [],
+  playingTrack = null,
   pinnedPlaylistIds,
   historyStats,
   artistGenresMap,
@@ -106,7 +111,14 @@ export function QueueMixerModal({
   // Mix & Behavior Controls
   const [mixMode, setMixMode] = useState<MixMode>('shuffle');
   const [moodFlow, setMoodFlow] = useState<MoodFlowMode>('free');
+  const [limitMode, setLimitMode] = useState<'count' | 'duration'>('count');
   const [maxCount, setMaxCount] = useState<number>(60);
+  const [targetDurationMins, setTargetDurationMins] = useState<number>(60);
+  const [queueBatchLimit, setQueueBatchLimit] = useState<number>(0); // 0 = Add ALL mixed tracks
+  const [targetVibe, setTargetVibe] = useState<'auto' | 'high' | 'balanced' | 'chill'>('auto');
+  const [manualFillTracks, setManualFillTracks] = useState<SpotifyTrackItem[]>([]);
+  const [nowTagInput, setNowTagInput] = useState('');
+
   const [skipCapPct, setSkipCapPct] = useState<number | null>(null);
   const [skipScope, setSkipScope] = useState<SkipFilterScope>('all');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -151,13 +163,13 @@ export function QueueMixerModal({
   }, [artistGenresMap, extraGenresMap]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || embedded) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, embedded, onClose]);
 
   const sortedPlaylists = useMemo(() => {
     const q = plFilter.trim().toLowerCase();
@@ -366,11 +378,13 @@ export function QueueMixerModal({
         if (sub.length > 0) pools.push(sub);
       }
     }
-    if (pools.length === 0) return { pools, flat: [] as SpotifyTrackItem[] };
+    if (pools.length === 0 && manualFillTracks.length === 0) {
+      return { pools, flat: [] as SpotifyTrackItem[] };
+    }
 
     const seen = new Set<string>();
     const flat: SpotifyTrackItem[] = [];
-    if (mixMode === 'interleave') {
+    if (mixMode === 'interleave' && pools.length > 0) {
       const maxLen = Math.max(...pools.map((l) => l.length));
       for (let i = 0; i < maxLen; i++) {
         for (const list of pools) {
@@ -391,6 +405,12 @@ export function QueueMixerModal({
         }
       }
     }
+    for (const tr of manualFillTracks) {
+      if (tr?.uri && !seen.has(tr.uri) && !excludedUris.has(tr.uri)) {
+        seen.add(tr.uri);
+        flat.push(tr);
+      }
+    }
     return { pools, flat };
   }, [
     includeLikedSongs,
@@ -400,13 +420,14 @@ export function QueueMixerModal({
     selectedIds,
     sourceTracksCache,
     customSourceUris,
+    manualFillTracks,
     mixMode,
     excludedUris,
   ]);
 
   // Enrich genre tags for newly loaded playlist/liked artists missing from artistGenresMap
   useEffect(() => {
-    if (!open || rawCandidateTracks.flat.length === 0) return;
+    if ((!embedded && !open) || rawCandidateTracks.flat.length === 0) return;
     const bridge = window.spotifyBridge;
     if (!bridge?.enrichArtistGenres) return;
 
@@ -451,7 +472,7 @@ export function QueueMixerModal({
     return () => {
       cancelled = true;
     };
-  }, [open, rawCandidateTracks.flat, mergedGenresMap]);
+  }, [open, embedded, rawCandidateTracks.flat, mergedGenresMap]);
 
   // Precompute skip + mood + tags for raw pool so tag cloud & filters stay responsive
   const analyzedPool: AnalyzedMixTrack[] = useMemo(() => {
@@ -545,8 +566,21 @@ export function QueueMixerModal({
       }
     }
 
-    // Slice to maxCount BEFORE shaping mood wave/arc so full arc spans the final mix!
-    const sliced = maxCount > 0 ? arranged.slice(0, maxCount) : arranged;
+    // Slice by count OR target duration BEFORE shaping mood wave/arc so full arc spans the final mix!
+    let sliced = arranged;
+    if (limitMode === 'duration') {
+      const targetMs = targetDurationMins * 60_000;
+      const picked: AnalyzedMixTrack[] = [];
+      let accMs = 0;
+      for (const item of arranged) {
+        picked.push(item);
+        accMs += item.track.duration_ms || 180_000;
+        if (accMs >= targetMs) break;
+      }
+      sliced = picked;
+    } else if (maxCount > 0) {
+      sliced = arranged.slice(0, maxCount);
+    }
 
     // 4) Mood Flow shaping (Free | Continuous | Wave Peak/Valley | Contrast)
     const flowOrdered = orderTracksByMoodFlow(sliced, moodFlow, seedNonce);
@@ -559,7 +593,9 @@ export function QueueMixerModal({
     skipCapPct,
     skipScope,
     mixMode,
+    limitMode,
     maxCount,
+    targetDurationMins,
     moodFlow,
     seedNonce,
   ]);
@@ -568,6 +604,89 @@ export function QueueMixerModal({
     () => mixStats.perTrack.map((it) => it.track),
     [mixStats.perTrack]
   );
+
+  // Smart Mood Fill Suggestions (if Mix is skewed or user sets Target Vibe)
+  const fillSuggestionState = useMemo(() => {
+    const total = mixStats.totalTracks;
+    const peakRatio = total > 0 ? mixStats.peakCount / total : 0;
+    const chillRatio = total > 0 ? mixStats.chillCount / total : 0;
+
+    let needDirection: 'peak' | 'chill' | null = null;
+    let reason = '';
+    if (targetVibe === 'high' && (mixStats.avgEnergy < 62 || chillRatio > 0.25)) {
+      needDirection = 'peak';
+      reason = `Đang có ${Math.round(chillRatio * 100)}% Trầm lắng (năng lượng TB ${mixStats.avgEnergy}/100) — Đề xuất thêm nhạc mạnh:`;
+    } else if (targetVibe === 'chill' && (mixStats.avgEnergy > 48 || peakRatio > 0.25)) {
+      needDirection = 'chill';
+      reason = `Đang có ${Math.round(peakRatio * 100)}% Cao trào (năng lượng TB ${mixStats.avgEnergy}/100) — Đề xuất thêm nhạc nhẹ/chill:`;
+    } else if (targetVibe === 'balanced' && total >= 4) {
+      if (chillRatio > peakRatio + 0.22) {
+        needDirection = 'peak';
+        reason = `Mix hơi thiên Chill (${mixStats.chillCount} trầm vs ${mixStats.peakCount} cao) — Gợi ý fill thêm nhạc mạnh:`;
+      } else if (peakRatio > chillRatio + 0.22) {
+        needDirection = 'chill';
+        reason = `Mix hơi căng (${mixStats.peakCount} cao vs ${mixStats.chillCount} trầm) — Gợi ý fill thêm nhạc chill:`;
+      }
+    } else if (targetVibe === 'auto' && total >= 6) {
+      if (chillRatio >= 0.55) {
+        needDirection = 'peak';
+        reason = `Mix đang nhiều nhạc chill (${Math.round(chillRatio * 100)}%) — Gợi ý thêm bài Cao trào để cân bằng:`;
+      } else if (peakRatio >= 0.6) {
+        needDirection = 'chill';
+        reason = `Mix đang rất nhiều bài mạnh (${Math.round(peakRatio * 100)}%) — Gợi ý thêm bài Trầm để hạ nhiệt:`;
+      }
+    }
+
+    if (!needDirection) return { needDirection: null, reason: '', candidates: [] as AnalyzedMixTrack[] };
+
+    const inMix = new Set(mixedTracks.map((t) => t.uri));
+    const seenCand = new Set<string>();
+    const allPools = [
+      ...topTracks,
+      ...likedTracks,
+      ...Object.values(sourceTracksCache).flat(),
+    ];
+
+    const candidates: AnalyzedMixTrack[] = [];
+    for (const track of allPools) {
+      if (!track?.uri || inMix.has(track.uri) || excludedUris.has(track.uri) || seenCand.has(track.uri)) {
+        continue;
+      }
+      seenCand.add(track.uri);
+      const skip = getSkipMetrics(track, historyStats);
+      const userMeta = getTrackUserMeta(track, userMetaMap);
+      const audio = audioCache[getTrackAudioKey(track)];
+      const tags = getTrackTags(track, mergedGenresMap, userMeta);
+      const mood = estimateTrackMood(track, tags, skip, { audio, userMeta });
+
+      if (
+        (needDirection === 'peak' && mood.energy >= 66) ||
+        (needDirection === 'chill' && mood.energy <= 44)
+      ) {
+        candidates.push({ track, skip, mood });
+      }
+    }
+
+    candidates.sort((a, b) =>
+      needDirection === 'peak'
+        ? b.mood.energy - a.mood.energy
+        : a.mood.energy - b.mood.energy
+    );
+
+    return { needDirection, reason, candidates: candidates.slice(0, 12) };
+  }, [
+    mixStats,
+    targetVibe,
+    mixedTracks,
+    topTracks,
+    likedTracks,
+    sourceTracksCache,
+    excludedUris,
+    historyStats,
+    userMetaMap,
+    audioCache,
+    mergedGenresMap,
+  ]);
 
   // SVG Mood Curve Geometry
   const curveData = useMemo(() => {
@@ -599,13 +718,13 @@ export function QueueMixerModal({
     setBusyAction('Đang gửi lệnh phát...');
     setError(null);
     try {
-      const uris = mixedTracks.slice(0, 200).map((t) => t.uri);
+      const uris = mixedTracks.slice(0, 500).map((t) => t.uri);
       const updated = await playTrackUris(clientId, tokensRef.current, uris);
       onTokensUpdated(updated);
       onSuccessNotice(
         `Đã phát Mix ${uris.length} bài (${formatDurationLong(mixStats.totalDurationMs)} • Skip AT ${mixStats.avgAllTimeSkipPct ?? 0}%)!`
       );
-      onClose();
+      if (!embedded) onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi phát Mix');
     } finally {
@@ -615,7 +734,7 @@ export function QueueMixerModal({
 
   async function handleAddToQueue() {
     if (mixedTracks.length === 0) return;
-    const batch = mixedTracks.slice(0, 80);
+    const batch = queueBatchLimit > 0 ? mixedTracks.slice(0, queueBatchLimit) : mixedTracks;
     setBusyAction(`Đang thêm Queue (0/${batch.length})...`);
     setError(null);
     try {
@@ -676,43 +795,38 @@ export function QueueMixerModal({
       ? { idx: hoveredCurveIdx, ...mixStats.perTrack[hoveredCurveIdx] }
       : null;
 
-  return createPortal(
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 8 }}
-            transition={{ duration: 0.16 }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-6xl h-[91vh] rounded-3xl glass-panel flex flex-col overflow-hidden"
+  const studioBody = (
+    <div
+      className={
+        embedded
+          ? 'w-full h-[calc(100vh-195px)] min-h-[620px] rounded-3xl glass-panel flex flex-col overflow-hidden border border-white/10'
+          : 'w-full max-w-6xl h-[91vh] rounded-3xl glass-panel flex flex-col overflow-hidden'
+      }
+      onClick={(e) => {
+        if (!embedded) e.stopPropagation();
+      }}
+    >
+      {/* Header */}
+      <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+        <div>
+          <h3 className="text-base font-bold text-white chromatic-text flex items-center gap-2">
+            <Layers className="w-4 h-4 text-[var(--accent-primary)]" />
+            Mix Playlist Studio • Hành vi Skip, Mood Flow & Lọc đa Tag
+          </h3>
+          <p className="text-[11px] text-zinc-400">
+            So sánh tỉ lệ Skip All-Time vs 90 ngày gần đây, dẫn luồng Mood (Liên tục / Cao trào / Trầm), bù Mood thông minh và lọc theo nhiều tag.
+          </p>
+        </div>
+        {!embedded && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
           >
-            {/* Header */}
-            <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
-              <div>
-                <h3 className="text-base font-bold text-white chromatic-text flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-[var(--accent-primary)]" />
-                  Mix Playlist Studio • Hành vi Skip, Mood Flow & Lọc đa Tag
-                </h3>
-                <p className="text-[11px] text-zinc-400">
-                  So sánh tỉ lệ Skip All-Time vs 90 ngày gần đây, dẫn luồng Mood (Liên tục / Cao trào / Trầm) và lọc theo nhiều tag thể loại.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
 
             {error && (
               <div className="mx-5 mt-2.5 p-2.5 rounded-xl bg-red-500/15 border border-red-500/35 text-red-200 text-xs flex items-center justify-between gap-2 shrink-0">
@@ -1108,19 +1222,96 @@ export function QueueMixerModal({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-white/[0.06]">
-                    <span className="text-zinc-400 font-semibold">Số bài tối đa:</span>
-                    <div className="flex items-center gap-1">
-                      {[30, 60, 100, 200, 0].map((n) => (
+                  <div className="space-y-1.5 pt-1 border-t border-white/[0.06]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-400 font-semibold">Giới hạn Mix:</span>
+                      <div className="flex items-center gap-1">
                         <button
-                          key={n}
                           type="button"
-                          onClick={() => setMaxCount(n)}
+                          onClick={() => setLimitMode('count')}
                           className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer ${
-                            maxCount === n ? 'bg-white text-black' : 'bg-white/10 text-zinc-300'
+                            limitMode === 'count' ? 'bg-white text-black' : 'bg-white/10 text-zinc-300'
                           }`}
                         >
-                          {n === 0 ? 'Hết' : n}
+                          Theo bài
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLimitMode('duration')}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer ${
+                            limitMode === 'duration'
+                              ? 'bg-cyan-400 text-black'
+                              : 'bg-white/10 text-zinc-300'
+                          }`}
+                        >
+                          Theo thời lượng
+                        </button>
+                      </div>
+                    </div>
+
+                    {limitMode === 'count' ? (
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        {[30, 60, 100, 150, 200, 0].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setMaxCount(n)}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer ${
+                              maxCount === n ? 'bg-white text-black' : 'bg-white/10 text-zinc-300'
+                            }`}
+                          >
+                            {n === 0 ? 'Hết' : n}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        {[
+                          { mins: 30, label: '30p' },
+                          { mins: 60, label: '1 giờ' },
+                          { mins: 120, label: '2 giờ' },
+                          { mins: 180, label: '3 giờ' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.mins}
+                            type="button"
+                            onClick={() => setTargetDurationMins(opt.mins)}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer ${
+                              targetDurationMins === opt.mins
+                                ? 'bg-cyan-400 text-black'
+                                : 'bg-white/10 text-zinc-300'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Target Vibe selector for Smart Fill */}
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
+                    <span className="text-zinc-400 font-semibold">Mục tiêu Vibe:</span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(
+                        [
+                          { id: 'auto', label: 'Tự nhiên' },
+                          { id: 'high', label: 'Thiên Mạnh' },
+                          { id: 'balanced', label: 'Cân bằng' },
+                          { id: 'chill', label: 'Thiên Chill' },
+                        ] as const
+                      ).map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => setTargetVibe(v.id)}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer ${
+                            targetVibe === v.id
+                              ? 'bg-amber-400 text-black'
+                              : 'bg-white/10 text-zinc-300'
+                          }`}
+                        >
+                          {v.label}
                         </button>
                       ))}
                     </div>
@@ -1577,6 +1768,186 @@ export function QueueMixerModal({
                   )}
                 </div>
 
+                {/* Now-Playing Quick Judge & Mix Fit Check */}
+                {playingTrack && (() => {
+                  const nowSkip = getSkipMetrics(playingTrack, historyStats);
+                  const nowMeta = getTrackUserMeta(playingTrack, userMetaMap);
+                  const nowAudio = audioCache[getTrackAudioKey(playingTrack)];
+                  const nowTags = getTrackTags(playingTrack, mergedGenresMap, nowMeta);
+                  const nowMood = estimateTrackMood(playingTrack, nowTags, nowSkip, {
+                    audio: nowAudio,
+                    userMeta: nowMeta,
+                  });
+                  const tagOverlap =
+                    selectedTags.length === 0 ||
+                    (tagMatchMode === 'and'
+                      ? selectedTags.every((t) => nowTags.includes(t))
+                      : selectedTags.some((t) => nowTags.includes(t)));
+                  const vibeGap =
+                    targetVibe === 'high' && nowMood.energy < 55
+                      ? 'Hơi nhẹ so với Vibe Thiên Mạnh'
+                      : targetVibe === 'chill' && nowMood.energy > 58
+                        ? 'Hơi mạnh so với Vibe Thiên Chill'
+                        : !tagOverlap
+                          ? 'Chưa khớp Tag đang lọc'
+                          : null;
+
+                  return (
+                    <div className="rounded-xl bg-white/[0.04] border border-white/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {playingTrack.album?.images?.[0]?.url && (
+                          <img
+                            src={playingTrack.album.images[0].url}
+                            alt={playingTrack.name}
+                            className="w-8 h-8 rounded-lg object-cover shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300">
+                              Đang phát
+                            </span>
+                            <span className="text-xs font-bold text-white truncate max-w-[190px]">
+                              {playingTrack.name}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                                vibeGap
+                                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
+                                  : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+                              }`}
+                            >
+                              {vibeGap ? `⚠ ${vibeGap}` : '✓ Hợp Mix hiện tại'}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-zinc-400 truncate">
+                            Mood {nowMood.energy}/100 ({nowMood.label}) •{' '}
+                            {nowTags.slice(0, 3).join(', ') || 'Chưa có tag'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextEnergy = Math.max(0, Math.min(100, nowMood.energy - 8));
+                            saveTrackUserMeta(playingTrack, {
+                              manualEnergy: nextEnergy,
+                              manualMood:
+                                nextEnergy >= 68 ? 'peak' : nextEnergy >= 42 ? 'mid' : 'chill',
+                            });
+                          }}
+                          className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10px] font-bold border border-cyan-500/30 cursor-pointer"
+                          title="Chấm bài này nhẹ/chill hơn mức hiện tại (-8 năng lượng)"
+                        >
+                          Nhẹ hơn -8
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextEnergy = Math.max(0, Math.min(100, nowMood.energy + 8));
+                            saveTrackUserMeta(playingTrack, {
+                              manualEnergy: nextEnergy,
+                              manualMood:
+                                nextEnergy >= 68 ? 'peak' : nextEnergy >= 42 ? 'mid' : 'chill',
+                            });
+                          }}
+                          className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-bold border border-rose-500/30 cursor-pointer"
+                          title="Chấm bài này mạnh/cháy hơn mức hiện tại (+8 năng lượng)"
+                        >
+                          Mạnh hơn +8
+                        </button>
+
+                        {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() => saveTrackUserMeta(playingTrack, { tier })}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-black cursor-pointer ${
+                              nowMeta?.tier === tier
+                                ? 'bg-amber-400 text-black'
+                                : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                            }`}
+                          >
+                            {tier}
+                          </button>
+                        ))}
+
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const t = nowTagInput.trim().toLowerCase();
+                            if (!t) return;
+                            const existing = nowMeta?.customTags ?? [];
+                            if (!existing.includes(t)) {
+                              saveTrackUserMeta(playingTrack, { customTags: [...existing, t] });
+                            }
+                            setNowTagInput('');
+                          }}
+                          className="flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            value={nowTagInput}
+                            onChange={(e) => setNowTagInput(e.target.value)}
+                            placeholder="+ tag bài..."
+                            className="w-20 bg-black/50 border border-white/10 rounded-md px-1.5 py-0.5 text-[10px] text-white focus:outline-none focus:border-white/30"
+                          />
+                        </form>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Smart Mood Fill Suggestions */}
+                {fillSuggestionState.candidates.length > 0 && (
+                  <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 px-3 py-2 space-y-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-[11px] text-amber-200 font-semibold">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <span>{fillSuggestionState.reason}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const toAdd = fillSuggestionState.candidates
+                            .slice(0, 5)
+                            .map((c) => c.track);
+                          setManualFillTracks((prev) => {
+                            const seen = new Set(prev.map((x) => x.uri));
+                            return [...prev, ...toAdd.filter((x) => !seen.has(x.uri))];
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-amber-400 text-black text-[10px] font-bold hover:brightness-110 cursor-pointer"
+                      >
+                        Auto-Fill +5 bài ({fillSuggestionState.needDirection === 'chill' ? 'Chill' : 'Mạnh'})
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {fillSuggestionState.candidates.slice(0, 6).map(({ track, mood }) => (
+                        <button
+                          key={track.uri}
+                          type="button"
+                          onClick={() => {
+                            setManualFillTracks((prev) =>
+                              prev.some((x) => x.uri === track.uri) ? prev : [...prev, track]
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/40 hover:bg-amber-400/20 border border-white/10 text-[10px] text-zinc-200 cursor-pointer"
+                          title={`Bù bài ${track.name} (${mood.energy}/100) vào Mix`}
+                        >
+                          <Plus className="w-2.5 h-2.5 text-amber-300" />
+                          <span className="truncate max-w-[140px]">{track.name}</span>
+                          <span className="text-[9px] text-amber-300 font-bold">
+                            E:{mood.energy}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Preview Tracklist */}
                 <div className="flex-1 min-h-0 rounded-2xl bg-black/25 border border-white/[0.06] overflow-y-auto divide-y divide-white/[0.04]">
                   {mixStats.perTrack.length === 0 ? (
@@ -1893,15 +2264,30 @@ export function QueueMixerModal({
 
               <div className="flex flex-wrap items-center gap-2">
                 {busyAction && <span className="text-xs text-emerald-300 font-semibold">{busyAction}</span>}
+                <div className="flex items-center gap-1 bg-white/5 border border-white/10 rounded-full px-2 py-1 text-[10px]">
+                  <span className="text-zinc-400">Queue:</span>
+                  {[100, 200, 0].map((lim) => (
+                    <button
+                      key={lim}
+                      type="button"
+                      onClick={() => setQueueBatchLimit(lim)}
+                      className={`px-1.5 py-0.5 rounded-full font-bold cursor-pointer ${
+                        queueBatchLimit === lim ? 'bg-white text-black' : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {lim === 0 ? 'Hết' : lim}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   disabled={Boolean(busyAction) || mixedTracks.length === 0}
                   onClick={() => void handleAddToQueue()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
-                  title="Thêm tối đa 80 bài vào cuối Queue hiện tại"
+                  title="Thêm hàng loạt vào cuối Queue hiện tại"
                 >
                   <ListPlus className="w-3.5 h-3.5" />
-                  + Add to Queue
+                  + Add to Queue ({queueBatchLimit === 0 ? mixedTracks.length : Math.min(queueBatchLimit, mixedTracks.length)})
                 </button>
                 <button
                   type="button"
@@ -1914,6 +2300,32 @@ export function QueueMixerModal({
                 </button>
               </div>
             </div>
+    </div>
+  );
+
+  if (embedded) {
+    return studioBody;
+  }
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.16 }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full flex items-center justify-center"
+          >
+            {studioBody}
           </motion.div>
         </motion.div>
       )}
