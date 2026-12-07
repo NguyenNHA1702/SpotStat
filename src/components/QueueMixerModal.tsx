@@ -5,7 +5,9 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   Check,
+  CheckCircle2,
   ChevronRight,
   Clock,
   Flame,
@@ -17,9 +19,11 @@ import {
   Pin,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Shuffle,
   Sparkles,
+  Swords,
   Tag,
   Trash2,
   TrendingDown,
@@ -58,6 +62,7 @@ import {
   useAudioAnalysisCache,
 } from '../lib/audioWaveform';
 import {
+  applyRelativeEnergyComparison,
   getTrackMetaKey,
   getTrackUserMeta,
   saveTrackUserMeta,
@@ -118,6 +123,25 @@ export function QueueMixerModal({
   const [targetVibe, setTargetVibe] = useState<'auto' | 'high' | 'balanced' | 'chill'>('auto');
   const [manualFillTracks, setManualFillTracks] = useState<SpotifyTrackItem[]>([]);
   const [nowTagInput, setNowTagInput] = useState('');
+  const [judgePanelMode, setJudgePanelMode] = useState<'compact' | 'now' | 'duel'>('compact');
+  const [remeasuringNow, setRemeasuringNow] = useState(false);
+  const [prevPlayingTrack, setPrevPlayingTrack] = useState<SpotifyTrackItem | null>(null);
+  const lastPlayingRef = useRef<SpotifyTrackItem | null>(null);
+  const [duelPair, setDuelPair] = useState<[number, number]>([0, 1]);
+  const [duelCount, setDuelCount] = useState(0);
+
+  useEffect(() => {
+    if (
+      lastPlayingRef.current &&
+      playingTrack?.uri &&
+      lastPlayingRef.current.uri !== playingTrack.uri
+    ) {
+      setPrevPlayingTrack(lastPlayingRef.current);
+    }
+    if (playingTrack) {
+      lastPlayingRef.current = playingTrack;
+    }
+  }, [playingTrack]);
 
   const [skipCapPct, setSkipCapPct] = useState<number | null>(null);
   const [skipScope, setSkipScope] = useState<SkipFilterScope>('all');
@@ -1768,134 +1792,434 @@ export function QueueMixerModal({
                   )}
                 </div>
 
-                {/* Now-Playing Quick Judge & Mix Fit Check */}
-                {playingTrack && (() => {
-                  const nowSkip = getSkipMetrics(playingTrack, historyStats);
-                  const nowMeta = getTrackUserMeta(playingTrack, userMetaMap);
-                  const nowAudio = audioCache[getTrackAudioKey(playingTrack)];
-                  const nowTags = getTrackTags(playingTrack, mergedGenresMap, nowMeta);
-                  const nowMood = estimateTrackMood(playingTrack, nowTags, nowSkip, {
-                    audio: nowAudio,
-                    userMeta: nowMeta,
-                  });
+                {/* Now-Playing Mood Check ("Nghĩ sao về bài này?") + Prev Track Compare + Mix Duel */}
+                {(playingTrack || analyzedPool.length >= 2) && (() => {
+                  const targetTrack = playingTrack ?? analyzedPool[0]?.track ?? null;
+                  const nowSkip = targetTrack ? getSkipMetrics(targetTrack, historyStats) : null;
+                  const nowMeta = targetTrack ? getTrackUserMeta(targetTrack, userMetaMap) : undefined;
+                  const nowAudio = targetTrack ? audioCache[getTrackAudioKey(targetTrack)] : undefined;
+                  const nowTags = targetTrack ? getTrackTags(targetTrack, mergedGenresMap, nowMeta) : [];
+                  const nowMood =
+                    targetTrack && nowSkip
+                      ? estimateTrackMood(targetTrack, nowTags, nowSkip, {
+                          audio: nowAudio,
+                          userMeta: nowMeta,
+                        })
+                      : null;
+
+                  const prevRefTrack =
+                    prevPlayingTrack && prevPlayingTrack.uri !== targetTrack?.uri
+                      ? prevPlayingTrack
+                      : analyzedPool.find((x) => x.track.uri !== targetTrack?.uri)?.track ?? null;
+                  const prevRefMood = prevRefTrack
+                    ? estimateTrackMood(
+                        prevRefTrack,
+                        getTrackTags(
+                          prevRefTrack,
+                          mergedGenresMap,
+                          getTrackUserMeta(prevRefTrack, userMetaMap)
+                        ),
+                        getSkipMetrics(prevRefTrack, historyStats),
+                        {
+                          audio: audioCache[getTrackAudioKey(prevRefTrack)],
+                          userMeta: getTrackUserMeta(prevRefTrack, userMetaMap),
+                        }
+                      )
+                    : null;
+
                   const tagOverlap =
                     selectedTags.length === 0 ||
                     (tagMatchMode === 'and'
                       ? selectedTags.every((t) => nowTags.includes(t))
                       : selectedTags.some((t) => nowTags.includes(t)));
                   const vibeGap =
-                    targetVibe === 'high' && nowMood.energy < 55
+                    nowMood && targetVibe === 'high' && nowMood.energy < 55
                       ? 'Hơi nhẹ so với Vibe Thiên Mạnh'
-                      : targetVibe === 'chill' && nowMood.energy > 58
+                      : nowMood && targetVibe === 'chill' && nowMood.energy > 58
                         ? 'Hơi mạnh so với Vibe Thiên Chill'
                         : !tagOverlap
                           ? 'Chưa khớp Tag đang lọc'
                           : null;
 
+                  const duelPool = analyzedPool.length >= 2 ? analyzedPool : [];
+                  const duelA = duelPool[duelPair[0] % Math.max(1, duelPool.length)];
+                  const duelB = duelPool[duelPair[1] % Math.max(1, duelPool.length)];
+                  const pickMixDuelPair = (preferCurrent = false) => {
+                    if (duelPool.length < 2) return;
+                    const cap = Math.min(duelPool.length, 60);
+                    let a = Math.floor(Math.random() * cap);
+                    if (preferCurrent && targetTrack) {
+                      const idx = duelPool.findIndex((x) => x.track.uri === targetTrack.uri);
+                      if (idx >= 0) a = idx;
+                    }
+                    let b = Math.floor(Math.random() * cap);
+                    if (b === a) b = (a + 1) % duelPool.length;
+                    setDuelPair([a, b]);
+                  };
+
                   return (
-                    <div className="rounded-xl bg-white/[0.04] border border-white/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        {playingTrack.album?.images?.[0]?.url && (
-                          <img
-                            src={playingTrack.album.images[0].url}
-                            alt={playingTrack.name}
-                            className="w-8 h-8 rounded-lg object-cover shrink-0"
-                          />
+                    <div className="rounded-xl bg-white/[0.04] border border-white/10 px-3 py-2 space-y-2 shrink-0">
+                      {/* Compact Top Row */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {targetTrack && nowMood ? (
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {targetTrack.album?.images?.[0]?.url && (
+                              <img
+                                src={targetTrack.album.images[0].url}
+                                alt={targetTrack.name}
+                                className="w-8 h-8 rounded-lg object-cover shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300">
+                                  {playingTrack ? 'Đang phát' : 'Bài mẫu'}
+                                </span>
+                                <span className="text-xs font-bold text-white truncate max-w-[180px]">
+                                  {targetTrack.name}
+                                </span>
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                                    vibeGap
+                                      ? 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
+                                      : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+                                  }`}
+                                >
+                                  {vibeGap ? `⚠ ${vibeGap}` : '✓ Hợp Mix'}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-zinc-400 truncate">
+                                Mood <span className="text-white font-bold">{nowMood.energy}/100</span> ({nowMood.label})
+                                {nowMood.isManual ? ' • Đã khóa tay' : ' • Tự động'}
+                                {nowAudio?.bpm ? ` • ${nowAudio.bpm} BPM` : ''}
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-xs text-zinc-400">Chưa có bài đang phát</div>
                         )}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300">
-                              Đang phát
-                            </span>
-                            <span className="text-xs font-bold text-white truncate max-w-[190px]">
-                              {playingTrack.name}
-                            </span>
-                            <span
-                              className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
-                                vibeGap
-                                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
-                                  : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setJudgePanelMode((m) => (m === 'now' ? 'compact' : 'now'))
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                              judgePanelMode === 'now'
+                                ? 'bg-amber-400 text-black border-amber-300'
+                                : 'bg-white/10 hover:bg-white/20 text-white border-white/15'
+                            }`}
+                          >
+                            Nghĩ sao về bài này?
+                          </button>
+                          {duelPool.length >= 2 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setJudgePanelMode((m) => (m === 'duel' ? 'compact' : 'duel'))
+                              }
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                                judgePanelMode === 'duel'
+                                  ? 'bg-cyan-400 text-black border-cyan-300'
+                                  : 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border-cyan-500/30'
                               }`}
                             >
-                              {vibeGap ? `⚠ ${vibeGap}` : '✓ Hợp Mix hiện tại'}
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-zinc-400 truncate">
-                            Mood {nowMood.energy}/100 ({nowMood.label}) •{' '}
-                            {nowTags.slice(0, 3).join(', ') || 'Chưa có tag'}
-                          </div>
+                              <Swords className="w-3 h-3" />
+                              So sánh 2 bài ({duelCount})
+                            </button>
+                          )}
+                          {targetTrack && nowMood && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextE = Math.max(0, Math.min(100, nowMood.energy - 8));
+                                  saveTrackUserMeta(targetTrack, {
+                                    manualEnergy: nextE,
+                                    manualMood: nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10px] font-bold border border-cyan-500/30 cursor-pointer"
+                              >
+                                Nhẹ -8
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextE = Math.max(0, Math.min(100, nowMood.energy + 8));
+                                  saveTrackUserMeta(targetTrack, {
+                                    manualEnergy: nextE,
+                                    manualMood: nextE >= 68 ? 'peak' : nextE >= 42 ? 'mid' : 'chill',
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-bold border border-rose-500/30 cursor-pointer"
+                              >
+                                Mạnh +8
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextEnergy = Math.max(0, Math.min(100, nowMood.energy - 8));
-                            saveTrackUserMeta(playingTrack, {
-                              manualEnergy: nextEnergy,
-                              manualMood:
-                                nextEnergy >= 68 ? 'peak' : nextEnergy >= 42 ? 'mid' : 'chill',
-                            });
-                          }}
-                          className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10px] font-bold border border-cyan-500/30 cursor-pointer"
-                          title="Chấm bài này nhẹ/chill hơn mức hiện tại (-8 năng lượng)"
-                        >
-                          Nhẹ hơn -8
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextEnergy = Math.max(0, Math.min(100, nowMood.energy + 8));
-                            saveTrackUserMeta(playingTrack, {
-                              manualEnergy: nextEnergy,
-                              manualMood:
-                                nextEnergy >= 68 ? 'peak' : nextEnergy >= 42 ? 'mid' : 'chill',
-                            });
-                          }}
-                          className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-[10px] font-bold border border-rose-500/30 cursor-pointer"
-                          title="Chấm bài này mạnh/cháy hơn mức hiện tại (+8 năng lượng)"
-                        >
-                          Mạnh hơn +8
-                        </button>
+                      {/* Expanded: "Nghĩ sao về bài này?" — Mood Calibration, Compare vs Prev Track & Recalculate */}
+                      {judgePanelMode === 'now' && targetTrack && nowMood && (
+                        <div className="pt-2 border-t border-white/10 space-y-2.5 text-xs">
+                          {/* Reason & Mood Validity Check + Recalculate */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-[11px] text-zinc-300 flex flex-wrap items-center gap-1.5">
+                              <span className="text-zinc-400">Lý do chấm:</span>
+                              {(nowMood.reasons.length > 0 ? nowMood.reasons : ['Ước lượng mặc định']).map((r) => (
+                                <span
+                                  key={r}
+                                  className="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-[10px]"
+                                >
+                                  {r}
+                                </span>
+                              ))}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  saveTrackUserMeta(targetTrack, {
+                                    manualEnergy: nowMood.energy,
+                                    manualMood:
+                                      nowMood.energy >= 68
+                                        ? 'peak'
+                                        : nowMood.energy >= 42
+                                          ? 'mid'
+                                          : 'chill',
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[10px] font-bold border border-emerald-400/30 cursor-pointer"
+                                title="Xác nhận Mood hiện tại là hợp lý và khóa lại"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                Mood hợp lý (Khóa)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  saveTrackUserMeta(targetTrack, {
+                                    manualEnergy: null,
+                                    manualMood: null,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-200 text-[10px] font-semibold cursor-pointer"
+                                title="Xóa chỉnh tay để app tính lại từ đầu theo Genre/BPM/Audio"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Tính lại tự động
+                              </button>
+                              <button
+                                type="button"
+                                disabled={remeasuringNow}
+                                onClick={async () => {
+                                  setRemeasuringNow(true);
+                                  await analyzeSingleTrackAudio(targetTrack).catch(() => null);
+                                  setRemeasuringNow(false);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 text-[10px] font-bold border border-cyan-400/30 disabled:opacity-50 cursor-pointer"
+                                title="Tải lại preview 30s để đo chính xác BPM & độ lớn dBFS"
+                              >
+                                <Waves className="w-3 h-3" />
+                                {remeasuringNow ? 'Đang đo...' : 'Đo lại Sóng âm'}
+                              </button>
+                            </div>
+                          </div>
 
-                        {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((tier) => (
-                          <button
-                            key={tier}
-                            type="button"
-                            onClick={() => saveTrackUserMeta(playingTrack, { tier })}
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-black cursor-pointer ${
-                              nowMeta?.tier === tier
-                                ? 'bg-amber-400 text-black'
-                                : 'bg-white/10 text-zinc-300 hover:bg-white/20'
-                            }`}
-                          >
-                            {tier}
-                          </button>
-                        ))}
+                          {/* Direct Slider + Tier + Tag */}
+                          <div className="flex flex-wrap items-center gap-3">
+                            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                              <span className="text-[10px] text-zinc-400 shrink-0">Độ mạnh:</span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                value={nowMood.energy}
+                                onChange={(e) => {
+                                  const v = Number(e.target.value);
+                                  saveTrackUserMeta(targetTrack, {
+                                    manualEnergy: v,
+                                    manualMood: v >= 68 ? 'peak' : v >= 42 ? 'mid' : 'chill',
+                                  });
+                                }}
+                                className="flex-1 accent-[var(--accent-primary)] cursor-pointer"
+                              />
+                              <span className="text-xs font-mono font-bold text-amber-300 w-9 text-right">
+                                {nowMood.energy}
+                              </span>
+                            </div>
 
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const t = nowTagInput.trim().toLowerCase();
-                            if (!t) return;
-                            const existing = nowMeta?.customTags ?? [];
-                            if (!existing.includes(t)) {
-                              saveTrackUserMeta(playingTrack, { customTags: [...existing, t] });
-                            }
-                            setNowTagInput('');
-                          }}
-                          className="flex items-center gap-1"
-                        >
-                          <input
-                            type="text"
-                            value={nowTagInput}
-                            onChange={(e) => setNowTagInput(e.target.value)}
-                            placeholder="+ tag bài..."
-                            className="w-20 bg-black/50 border border-white/10 rounded-md px-1.5 py-0.5 text-[10px] text-white focus:outline-none focus:border-white/30"
-                          />
-                        </form>
-                      </div>
+                            <div className="flex items-center gap-1">
+                              {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((tier) => (
+                                <button
+                                  key={tier}
+                                  type="button"
+                                  onClick={() => saveTrackUserMeta(targetTrack, { tier })}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-black cursor-pointer ${
+                                    nowMeta?.tier === tier
+                                      ? 'bg-amber-400 text-black'
+                                      : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                                  }`}
+                                >
+                                  {tier}
+                                </button>
+                              ))}
+                            </div>
+
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const t = nowTagInput.trim().toLowerCase();
+                                if (!t) return;
+                                const existing = nowMeta?.customTags ?? [];
+                                if (!existing.includes(t)) {
+                                  saveTrackUserMeta(targetTrack, { customTags: [...existing, t] });
+                                }
+                                setNowTagInput('');
+                              }}
+                              className="flex items-center gap-1"
+                            >
+                              <input
+                                type="text"
+                                value={nowTagInput}
+                                onChange={(e) => setNowTagInput(e.target.value)}
+                                placeholder="+ tag bài..."
+                                className="w-24 bg-black/50 border border-white/10 rounded-md px-2 py-0.5 text-[10px] text-white focus:outline-none focus:border-white/30"
+                              />
+                            </form>
+                          </div>
+
+                          {/* Compare vs Previous Track */}
+                          {prevRefTrack && prevRefMood && (
+                            <div className="p-2 rounded-lg bg-black/30 border border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-[11px] text-zinc-300">
+                                So với bài trước:{' '}
+                                <span className="font-bold text-white">{prevRefTrack.name}</span>{' '}
+                                <span className="text-cyan-300 font-mono">
+                                  ({prevRefMood.energy}/100)
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {[
+                                  { label: 'Mạnh hơn hẳn', delta: 15, cls: 'bg-rose-500/20 text-rose-200 border-rose-400/35' },
+                                  { label: 'Mạnh hơn', delta: 7, cls: 'bg-amber-500/20 text-amber-200 border-amber-400/35' },
+                                  { label: 'Ngang lực', delta: 0, cls: 'bg-white/10 text-white border-white/20' },
+                                  { label: 'Nhẹ hơn', delta: -7, cls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/35' },
+                                  { label: 'Nhẹ hơn hẳn', delta: -15, cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/35' },
+                                ].map((opt) => (
+                                  <button
+                                    key={opt.label}
+                                    type="button"
+                                    onClick={() =>
+                                      applyRelativeEnergyComparison(
+                                        targetTrack,
+                                        nowMood.energy,
+                                        prevRefMood.energy,
+                                        opt.delta
+                                      )
+                                    }
+                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold cursor-pointer hover:brightness-125 ${opt.cls}`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Expanded: Pairwise Intensity Duel right inside Mix Studio */}
+                      {judgePanelMode === 'duel' && duelA && duelB && duelA.track.uri !== duelB.track.uri && (
+                        <div className="pt-2 border-t border-white/10 space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
+                              <ArrowLeftRight className="w-3.5 h-3.5" />
+                              So sánh Độ Mạnh 2 bài trong Mix để cân lại Mood Flow ({duelCount} lượt)
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {targetTrack && (
+                                <button
+                                  type="button"
+                                  onClick={() => pickMixDuelPair(true)}
+                                  className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[10px] font-semibold cursor-pointer"
+                                >
+                                  Đưa bài đang phát vào
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => pickMixDuelPair(false)}
+                                className="px-2 py-0.5 rounded-full bg-white/10 text-zinc-200 text-[10px] font-semibold cursor-pointer"
+                              >
+                                Đổi cặp khác
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid sm:grid-cols-2 gap-2">
+                            {[
+                              { tag: 'BÀI A', item: duelA, cls: 'border-cyan-400/35 bg-cyan-500/[0.06]' },
+                              { tag: 'BÀI B', item: duelB, cls: 'border-rose-400/35 bg-rose-500/[0.06]' },
+                            ].map(({ tag, item, cls }) => (
+                              <div
+                                key={tag}
+                                className={`p-2 rounded-xl border ${cls} flex items-center gap-2.5`}
+                              >
+                                {item.track.album?.images?.[0]?.url && (
+                                  <img
+                                    src={item.track.album.images[0].url}
+                                    alt={item.track.name}
+                                    className="w-10 h-10 rounded-lg object-cover shrink-0"
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[10px] text-zinc-400 font-bold">
+                                    {tag} • <span className="text-amber-300">E:{item.mood.energy}/100</span>
+                                  </div>
+                                  <div className="text-xs font-bold text-white truncate">
+                                    {item.track.name}
+                                  </div>
+                                  <div className="text-[10px] text-zinc-400 truncate">
+                                    {(item.track.artists ?? []).map((a) => a.name).join(', ')}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                            {[
+                              { label: 'A mạnh hơn hẳn (+15)', delta: 15, cls: 'bg-rose-500/20 text-rose-200 border-rose-400/35' },
+                              { label: 'A nhỉnh hơn (+7)', delta: 7, cls: 'bg-amber-500/20 text-amber-200 border-amber-400/35' },
+                              { label: 'Ngang lực', delta: 0, cls: 'bg-white/10 text-white border-white/20' },
+                              { label: 'A nhẹ hơn chút (-7)', delta: -7, cls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/35' },
+                              { label: 'A nhẹ hơn hẳn (-15)', delta: -15, cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/35' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.label}
+                                type="button"
+                                onClick={() => {
+                                  applyRelativeEnergyComparison(
+                                    duelA.track,
+                                    duelA.mood.energy,
+                                    duelB.mood.energy,
+                                    opt.delta
+                                  );
+                                  setDuelCount((c) => c + 1);
+                                  pickMixDuelPair(false);
+                                }}
+                                className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold cursor-pointer hover:brightness-125 ${opt.cls}`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}

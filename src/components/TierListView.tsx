@@ -1,22 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowLeftRight,
   Flame,
   Minus,
-  Moon,
   Play,
   Plus,
   Search,
-  Sparkles,
-  Swords,
-  Waves,
 } from 'lucide-react';
 import type { HistoryStats } from '../types/history';
 import type { SpotifyTrackItem } from '../types/recap';
 import { estimateTrackMood, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
 import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
 import {
-  applyRelativeEnergyComparison,
   getTrackUserMeta,
   saveTrackUserMeta,
   useTrackUserMetaMap,
@@ -141,13 +135,10 @@ export function TierListView({
   onPlayTrack,
   onPlayTrackList,
 }: TierListViewProps) {
-  const [subTab, setSubTab] = useState<'tier' | 'duel'>('tier');
   const [search, setSearch] = useState('');
   const [sourcePool, setSourcePool] = useState<'all' | 'top' | 'liked'>('all');
   const [filterMode, setFilterMode] = useState<'all' | 'calibrated'>('all');
   const [selectedUri, setSelectedUri] = useState<string | null>(null);
-  const [duelPair, setDuelPair] = useState<[number, number]>([0, 1]);
-  const [duelCount, setDuelCount] = useState(0);
 
   const userMetaMap = useTrackUserMetaMap();
   const audioCache = useAudioAnalysisCache();
@@ -244,53 +235,13 @@ export function TierListView({
     });
   }
 
-  function pickNextPair(preferPlaying = false) {
-    if (enrichedPool.length < 2) return;
-    const cap = Math.min(enrichedPool.length, 80);
-    let idxA = 0;
-    if (preferPlaying && playingTrack?.uri) {
-      const found = enrichedPool.findIndex((x) => x.track.uri === playingTrack.uri);
-      idxA = found >= 0 ? found : Math.floor(Math.random() * cap);
-    } else {
-      idxA = Math.floor(Math.random() * cap);
-    }
-    let idxB = Math.floor(Math.random() * cap);
-    if (idxB === idxA) idxB = (idxA + 1) % enrichedPool.length;
-    setDuelPair([idxA, idxB]);
-  }
-
-  const itemA = enrichedPool[duelPair[0] % Math.max(1, enrichedPool.length)];
-  const itemB = enrichedPool[duelPair[1] % Math.max(1, enrichedPool.length)];
-
   return (
     <div className="space-y-4">
       {/* Header Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 bg-black/35 p-1 rounded-full border border-white/10 text-xs">
-          <button
-            type="button"
-            onClick={() => setSubTab('tier')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-bold cursor-pointer ${
-              subTab === 'tier'
-                ? 'bg-[var(--accent-primary)] text-black'
-                : 'text-zinc-300 hover:text-white'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5" />
-            Tier List Độ Mạnh + Spectrum ({calibratedCount} đã cân)
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('duel')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-bold cursor-pointer ${
-              subTab === 'duel'
-                ? 'bg-cyan-400 text-black'
-                : 'text-zinc-300 hover:text-white'
-            }`}
-          >
-            <Swords className="w-3.5 h-3.5" />
-            So sánh Độ Mạnh 2 bài ({duelCount})
-          </button>
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--accent-primary)]/15 border border-[var(--accent-primary)]/35 text-xs font-bold text-white">
+          <Flame className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+          Tier List Độ Mạnh + Spectrum ({calibratedCount} đã cân chỉnh)
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -315,48 +266,43 @@ export function TierListView({
             ))}
           </div>
 
-          {subTab === 'tier' && (
-            <>
-              <div className="flex items-center gap-1 bg-black/35 p-1 rounded-full text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('all')}
-                  className={`px-2.5 py-1 rounded-full font-semibold cursor-pointer ${
-                    filterMode === 'all' ? 'bg-amber-400 text-black' : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  Cả tự động ({enrichedPool.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('calibrated')}
-                  className={`px-2.5 py-1 rounded-full font-semibold cursor-pointer ${
-                    filterMode === 'calibrated'
-                      ? 'bg-amber-400 text-black'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  Chỉ bài đã chấm ({calibratedCount})
-                </button>
-              </div>
+          <div className="flex items-center gap-1 bg-black/35 p-1 rounded-full text-[11px]">
+            <button
+              type="button"
+              onClick={() => setFilterMode('all')}
+              className={`px-2.5 py-1 rounded-full font-semibold cursor-pointer ${
+                filterMode === 'all' ? 'bg-amber-400 text-black' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              Cả tự động ({enrichedPool.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('calibrated')}
+              className={`px-2.5 py-1 rounded-full font-semibold cursor-pointer ${
+                filterMode === 'calibrated'
+                  ? 'bg-amber-400 text-black'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              Chỉ bài đã chấm ({calibratedCount})
+            </button>
+          </div>
 
-              <div className="relative w-48">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Tìm bài / nghệ sĩ..."
-                  className="w-full bg-black/40 border border-white/10 rounded-full pl-8 pr-3 py-1 text-xs text-white focus:border-[var(--accent-primary)] focus:outline-none"
-                />
-              </div>
-            </>
-          )}
+          <div className="relative w-48">
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm bài / nghệ sĩ..."
+              className="w-full bg-black/40 border border-white/10 rounded-full pl-8 pr-3 py-1 text-xs text-white focus:border-[var(--accent-primary)] focus:outline-none"
+            />
+          </div>
         </div>
       </div>
 
-      {subTab === 'tier' ? (
-        <div className="space-y-3">
+      <div className="space-y-3">
           {/* Selected Track Fine-Tune Spectrum Bar */}
           {selectedItem && (
             <div className="p-3 rounded-2xl bg-white/[0.06] border border-white/15 flex flex-wrap items-center justify-between gap-3">
@@ -596,178 +542,6 @@ export function TierListView({
             })}
           </div>
         </div>
-      ) : (
-        /* TAB 2: INTENSITY PAIRWISE DUEL */
-        <div className="p-5 rounded-2xl glass-card space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-black text-white flex items-center gap-2">
-                <ArrowLeftRight className="w-4 h-4 text-cyan-300" />
-                So sánh Độ Mạnh 2 bài hát ({duelCount} lượt đã cân)
-              </h3>
-              <p className="text-xs text-zinc-400">
-                Chọn bài nào mạnh/cháy hơn hay nhẹ/chill hơn — hệ thống tự xếp vào Tier S/A/B/C/D và định vị chính xác trên dải Spectrum bên trong từng Tier.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              {playingTrack && (
-                <button
-                  type="button"
-                  onClick={() => pickNextPair(true)}
-                  className="px-3 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-xs font-semibold cursor-pointer"
-                >
-                  Đưa bài đang phát vào so sánh
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => pickNextPair(false)}
-                className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer"
-              >
-                Đổi cặp ngẫu nhiên
-              </button>
-            </div>
-          </div>
-
-          {itemA && itemB && itemA.track.uri !== itemB.track.uri ? (
-            <div className="space-y-4">
-              <div className="grid md:grid-cols-2 gap-4">
-                {[
-                  { label: 'BÀI A', item: itemA, accent: 'border-cyan-400/35 bg-cyan-500/[0.05]' },
-                  { label: 'BÀI B', item: itemB, accent: 'border-rose-400/35 bg-rose-500/[0.05]' },
-                ].map(({ label, item, accent }) => (
-                  <div
-                    key={label}
-                    className={`p-4 rounded-2xl border ${accent} flex items-center gap-4`}
-                  >
-                    {item.track.album?.images?.[0]?.url && (
-                      <img
-                        src={item.track.album.images[0].url}
-                        alt={item.track.name}
-                        className="w-20 h-20 rounded-xl object-cover shadow-lg shrink-0"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-black uppercase tracking-widest text-zinc-400">
-                          {label}
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-amber-400 text-black text-[10px] font-black">
-                          Tier {item.intensityTier} • {item.effectiveEnergy}/100
-                        </span>
-                        {item.isCalibrated && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
-                            Đã cân
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-base font-black text-white truncate">
-                        {item.track.name}
-                      </div>
-                      <div className="text-xs text-zinc-300 truncate">
-                        {(item.track.artists ?? []).map((a) => a.name).join(', ')}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => onPlayTrack(item.track.uri)}
-                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white text-black font-bold cursor-pointer"
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          Nghe thử
-                        </button>
-                        {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((t) => (
-                          <button
-                            key={t}
-                            type="button"
-                            onClick={() => setTrackEnergy(item.track, tierMidEnergy(t))}
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-black cursor-pointer ${
-                              item.intensityTier === t
-                                ? 'bg-amber-400 text-black'
-                                : 'bg-white/10 text-zinc-300 hover:bg-white/20'
-                            }`}
-                          >
-                            {t}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="p-4 rounded-2xl bg-black/30 border border-white/10 space-y-3">
-                <div className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Độ Mạnh của Bài A so với Bài B như thế nào?
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                  {[
-                    {
-                      label: 'A mạnh hơn hẳn',
-                      sub: '+15 năng lượng',
-                      icon: Flame,
-                      delta: 15,
-                      cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200',
-                    },
-                    {
-                      label: 'A nhỉnh hơn',
-                      sub: '+7 năng lượng',
-                      icon: Flame,
-                      delta: 7,
-                      cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200',
-                    },
-                    {
-                      label: 'Ngang lực nhau',
-                      sub: 'Bằng mức B',
-                      icon: Waves,
-                      delta: 0,
-                      cls: 'bg-white/10 border-white/20 text-white',
-                    },
-                    {
-                      label: 'A nhẹ hơn chút',
-                      sub: '-7 năng lượng',
-                      icon: Moon,
-                      delta: -7,
-                      cls: 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200',
-                    },
-                    {
-                      label: 'A nhẹ hơn hẳn',
-                      sub: '-15 năng lượng',
-                      icon: Moon,
-                      delta: -15,
-                      cls: 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200',
-                    },
-                  ].map((opt) => (
-                    <button
-                      key={opt.label}
-                      type="button"
-                      onClick={() => {
-                        applyRelativeEnergyComparison(
-                          itemA.track,
-                          itemA.effectiveEnergy,
-                          itemB.effectiveEnergy,
-                          opt.delta
-                        );
-                        setDuelCount((c) => c + 1);
-                        pickNextPair(false);
-                      }}
-                      className={`py-2.5 px-3 rounded-xl border font-bold hover:brightness-125 cursor-pointer flex flex-col items-center gap-0.5 ${opt.cls}`}
-                    >
-                      <span>{opt.label}</span>
-                      <span className="text-[10px] opacity-75 font-normal">{opt.sub}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="text-xs text-zinc-400 py-8 text-center">
-              Cần ít nhất 2 bài trong kho để bắt đầu so sánh.
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }
