@@ -1415,6 +1415,124 @@ export function TierListView({
               );
             })}
           </div>
+
+          {/* Uncalibrated Pool: Add directly to Mood list without Survey */}
+          {(() => {
+            const q = search.trim().toLowerCase();
+            const uncalibratedList = enrichedPool.filter(
+              (it) =>
+                !it.isCalibrated &&
+                (!q ||
+                  it.track.name.toLowerCase().includes(q) ||
+                  (it.track.artists ?? []).some((a) => a.name.toLowerCase().includes(q)))
+            );
+            if (uncalibratedList.length === 0) return null;
+            return (
+              <div className="p-4 rounded-2xl glass-card space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                    Chưa cân Độ mạnh ({uncalibratedList.length} bài) — Kéo thả lên thanh Spectrum S/A/B/C/D hoặc bấm nút để thêm thẳng vào list Mood
+                  </div>
+                </div>
+
+                <div className="max-h-72 overflow-y-auto divide-y divide-white/[0.04]">
+                  {uncalibratedList.slice(0, 60).map(({ track, effectiveEnergy }) => (
+                    <div
+                      key={track.uri}
+                      draggable
+                      onDragStart={(e) => {
+                        setDraggedUri(track.uri);
+                        e.dataTransfer.setData('text/plain', track.uri);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedUri(null);
+                        setDragOverZone(null);
+                      }}
+                      className="py-2 px-2 flex flex-wrap items-center justify-between gap-2 hover:bg-white/[0.03] text-xs cursor-grab active:cursor-grabbing"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <GripVertical className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
+                        {track.album?.images?.[0]?.url && (
+                          <img
+                            src={track.album.images[0].url}
+                            alt={track.name}
+                            loading="lazy"
+                            decoding="async"
+                            onClick={() => onPlayTrack(track.uri)}
+                            className="w-8 h-8 rounded object-cover shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white truncate">{track.name}</div>
+                          <div className="text-[10px] text-zinc-400 truncate">
+                            {(track.artists ?? []).map((a) => a.name).join(', ')} • Tự động:{' '}
+                            {effectiveEnergy}/100
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrackEnergy(track, effectiveEnergy);
+                            setSelectedUri(track.uri);
+                          }}
+                          className="px-2 py-1 rounded-md bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 text-[10px] font-bold cursor-pointer"
+                          title="Chấm nhanh theo mức tự động hiện tại"
+                        >
+                          ✓ E:{effectiveEnergy}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrackEnergy(track, 82);
+                            setSelectedUri(track.uri);
+                          }}
+                          className="px-2 py-1 rounded-md bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          Cháy (82)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrackEnergy(track, 58);
+                            setSelectedUri(track.uri);
+                          }}
+                          className="px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          Vừa (58)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrackEnergy(track, 28);
+                            setSelectedUri(track.uri);
+                          }}
+                          className="px-2 py-1 rounded-md bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          Chill (28)
+                        </button>
+                        {(['S', 'A', 'B', 'C', 'D'] as const).map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => {
+                              setTrackEnergy(track, tierMidEnergy(t));
+                              setSelectedUri(track.uri);
+                            }}
+                            className="w-6 h-6 rounded-md bg-white/10 hover:bg-amber-400 hover:text-black font-black text-[10px] text-white cursor-pointer"
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       ) : (
         /* TAB 3: SONG SURVEY (BINARY SEARCH BOUNDARY SURVEY ON SURVEYED ANCHORS ONLY, 1..5 STEPS) */
