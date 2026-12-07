@@ -76,6 +76,7 @@ import {
   queueTracksBatch,
   removeTrackFromPlaylist,
   reorderPlaylistTrack,
+  saveArtistGenresOverride,
   saveCachedArtistGenres,
 } from './lib/spotifyApi';
 import { formatMinutes, formatRelativeDays, formatShortDate } from './lib/statFormat';
@@ -3690,6 +3691,10 @@ export function App() {
                 artistGenresMap={artistGenresMap}
                 onPlayTrack={(uri) => void handlePlayTracks([uri])}
                 onPlayTrackList={(uris) => void handlePlayTracks(uris)}
+                onUpdateArtistGenres={(artistKeys, genres) => {
+                  saveArtistGenresOverride(artistKeys, genres);
+                  setArtistGenresMap(loadCachedArtistGenres());
+                }}
               />
             )}
 
@@ -4254,6 +4259,70 @@ export function App() {
                                       className="w-full bg-black/50 border border-white/10 rounded-md px-2 py-1 text-[10px] text-white focus:outline-none focus:border-white/30"
                                     />
                                   </form>
+
+                                  {/* Edit Artist Genre (propagates to Bar Chart Race) */}
+                                  {(() => {
+                                    const primary = playingTrack.artists?.[0];
+                                    const keys = (playingTrack.artists ?? [])
+                                      .flatMap((a) => [a.name.toLowerCase(), a.id ?? ''])
+                                      .filter(Boolean);
+                                    const curG =
+                                      (primary?.name
+                                        ? artistGenresMap[primary.name.toLowerCase()]
+                                        : undefined) ??
+                                      (primary?.id ? artistGenresMap[primary.id] : undefined) ??
+                                      [];
+                                    return (
+                                      <div className="space-y-1">
+                                        <div className="flex flex-wrap items-center gap-1">
+                                          <span className="text-[9px] text-purple-300 font-bold">
+                                            Thể loại (Race):
+                                          </span>
+                                          {curG.map((g) => (
+                                            <span
+                                              key={g}
+                                              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-purple-500/20 text-purple-200 text-[9px]"
+                                            >
+                                              {g}
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  saveArtistGenresOverride(
+                                                    keys,
+                                                    curG.filter((x) => x !== g)
+                                                  );
+                                                  setArtistGenresMap(loadCachedArtistGenres());
+                                                }}
+                                                className="hover:text-rose-300 cursor-pointer"
+                                              >
+                                                ×
+                                              </button>
+                                            </span>
+                                          ))}
+                                        </div>
+                                        <form
+                                          onSubmit={(e) => {
+                                            e.preventDefault();
+                                            const inputEl = e.currentTarget.elements.namedItem(
+                                              'genreAdd'
+                                            ) as HTMLInputElement | null;
+                                            const val = inputEl?.value.trim().toLowerCase() ?? '';
+                                            if (!val) return;
+                                            saveArtistGenresOverride(keys, [...curG, val]);
+                                            setArtistGenresMap(loadCachedArtistGenres());
+                                            if (inputEl) inputEl.value = '';
+                                          }}
+                                        >
+                                          <input
+                                            name="genreAdd"
+                                            type="text"
+                                            placeholder="+ sửa/thêm thể loại (Enter)..."
+                                            className="w-full bg-black/50 border border-purple-400/25 rounded-md px-2 py-1 text-[10px] text-white focus:outline-none focus:border-purple-400"
+                                          />
+                                        </form>
+                                      </div>
+                                    );
+                                  })()}
 
                                   {/* Compare vs Previous Track */}
                                   {prevRefTrack && prevRefMood && (

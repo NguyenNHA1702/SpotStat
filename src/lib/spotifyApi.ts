@@ -579,13 +579,45 @@ export async function setPlaybackVolume(
 }
 
 const GENRE_CACHE_KEY = 'spotify_recap_artist_genres_v1';
+const GENRE_OVERRIDE_KEY = 'spotify_recap_artist_genre_overrides_v1';
+
+export function loadArtistGenreOverrides(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(GENRE_OVERRIDE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveArtistGenresOverride(artistKeys: string[], genres: string[]): void {
+  const cleanGenres = Array.from(
+    new Set(genres.map((g) => g.trim().toLowerCase()).filter(Boolean))
+  );
+  const overrides = loadArtistGenreOverrides();
+  const cached = loadCachedArtistGenres();
+  for (const rawKey of artistKeys) {
+    const k = rawKey.trim().toLowerCase();
+    if (!k) continue;
+    overrides[k] = cleanGenres;
+    cached[k] = cleanGenres;
+  }
+  try {
+    localStorage.setItem(GENRE_OVERRIDE_KEY, JSON.stringify(overrides));
+    localStorage.setItem(GENRE_CACHE_KEY, JSON.stringify(cached));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function loadCachedArtistGenres(): Record<string, string[]> {
   try {
     const raw = localStorage.getItem(GENRE_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
+    const base = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    const overrides = loadArtistGenreOverrides();
+    return { ...(base && typeof base === 'object' ? base : {}), ...overrides };
   } catch {
     return {};
   }
@@ -679,6 +711,7 @@ export async function fetchAllKnownArtistGenres(
     }
   }
 
-  saveCachedArtistGenres(map);
-  return { genresMap: map, tokens: current };
+  const mergedWithOverrides = { ...map, ...loadArtistGenreOverrides() };
+  saveCachedArtistGenres(mergedWithOverrides);
+  return { genresMap: mergedWithOverrides, tokens: current };
 }

@@ -36,6 +36,7 @@ interface TierListViewProps {
   artistGenresMap: Record<string, string[]>;
   onPlayTrack: (uri: string) => void;
   onPlayTrackList: (uris: string[], label: string) => void;
+  onUpdateArtistGenres?: (artistKeys: string[], genres: string[]) => void;
 }
 
 const QUALITY_TIERS: Array<{
@@ -189,6 +190,7 @@ export function TierListView({
   artistGenresMap,
   onPlayTrack,
   onPlayTrackList,
+  onUpdateArtistGenres,
 }: TierListViewProps) {
   const [subTab, setSubTab] = useState<'quality' | 'intensity' | 'survey'>('quality');
   const [search, setSearch] = useState('');
@@ -207,7 +209,9 @@ export function TierListView({
   const [surveyRefQualityIdx, setSurveyRefQualityIdx] = useState(1);
   const [surveyRefIntensityIdx, setSurveyRefIntensityIdx] = useState(2);
   const [surveyCount, setSurveyCount] = useState(0);
+  const [surveyStepCount, setSurveyStepCount] = useState(0);
   const [surveyNotice, setSurveyNotice] = useState<string | null>(null);
+  const [surveyGenreInput, setSurveyGenreInput] = useState('');
 
   // Drag-and-drop state
   const [draggedUri, setDraggedUri] = useState<string | null>(null);
@@ -1425,6 +1429,22 @@ export function TierListView({
             setSurveyTargetIdx(tIdx);
             setSurveyRefQualityIdx(rQ);
             setSurveyRefIntensityIdx(rI);
+            setSurveyStepCount(0);
+          };
+
+          const advanceSurveyAnchor = (which: 'quality' | 'intensity') => {
+            const nextStep = surveyStepCount + 1;
+            if (nextStep >= 10) {
+              setSurveyNotice('Đã xong 10 bài mốc → Chuyển sang bài mới!');
+              pickWeightedSurveyIndices();
+              return;
+            }
+            setSurveyStepCount(nextStep);
+            if (which === 'quality') {
+              setSurveyRefQualityIdx((i) => (i + 3) % cap);
+            } else {
+              setSurveyRefIntensityIdx((i) => (i + 3) % cap);
+            }
           };
 
           if (!target || !refQuality || !refIntensity || surveyPool.length < 3) {
@@ -1487,10 +1507,13 @@ export function TierListView({
                 <div>
                   <h3 className="text-base font-black text-white flex items-center gap-2">
                     <ClipboardList className="w-4 h-4 text-cyan-300" />
-                    Song Survey • Khảo sát Ngẫu nhiên Độ Hay & Độ Mạnh ({surveyCount} câu)
+                    Song Survey • Khảo sát Ngẫu nhiên ({surveyCount} câu)
+                    <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[11px] font-mono">
+                      Mốc {surveyStepCount}/10
+                    </span>
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    Ưu tiên 80% bài chưa cân/chưa xếp và 20% bài đã xếp (để kiểm tra nếu bạn bắt đầu chán & muốn hạ Tier).
+                    Tối đa 10 bài mốc cho mỗi bài (tự chuyển sang bài mới khi đủ 10). Ưu tiên 80% bài chưa cân / 20% bài đã xếp.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1629,7 +1652,7 @@ export function TierListView({
                           applyPairwisePreference(target.track, refQuality.track, opt.win);
                           setSurveyCount((c) => c + 1);
                           setSurveyNotice(`Đã chấm Độ hay: ${opt.label}`);
-                          setSurveyRefQualityIdx((i) => (i + 3) % cap);
+                          advanceSurveyAnchor('quality');
                         }}
                         className={`py-2 px-2 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
                       >
@@ -1710,7 +1733,7 @@ export function TierListView({
                           );
                           setSurveyCount((c) => c + 1);
                           setSurveyNotice(`Đã cân Độ mạnh: ${opt.label}`);
-                          setSurveyRefIntensityIdx((i) => (i + 3) % cap);
+                          advanceSurveyAnchor('intensity');
                         }}
                         className={`py-2 px-1.5 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
                       >
@@ -1767,6 +1790,80 @@ export function TierListView({
                   </div>
                 </div>
               </div>
+              {/* Question 4: Edit Artist Genres (Propagates to Bar Chart Race, Story & Mix) */}
+              {onUpdateArtistGenres && (
+                <div className="p-3 rounded-2xl bg-black/30 border border-purple-400/20 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="text-purple-300 font-bold shrink-0">
+                      4. Sửa Thể loại (ảnh hưởng cả Race):
+                    </span>
+                    {(() => {
+                      const primary = target.track.artists?.[0];
+                      const keys = (target.track.artists ?? [])
+                        .flatMap((a) => [a.name.toLowerCase(), a.id ?? ''])
+                        .filter(Boolean);
+                      const curGenres =
+                        (primary?.name ? artistGenresMap[primary.name.toLowerCase()] : undefined) ??
+                        (primary?.id ? artistGenresMap[primary.id] : undefined) ??
+                        [];
+                      return (
+                        <>
+                          {curGenres.length === 0 ? (
+                            <span className="text-[11px] text-zinc-500 italic">Chưa có thể loại</span>
+                          ) : (
+                            curGenres.map((g) => (
+                              <span
+                                key={g}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/35 text-[10px] text-purple-200 font-semibold"
+                              >
+                                {g}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateArtistGenres(
+                                      keys,
+                                      curGenres.filter((x) => x !== g)
+                                    )
+                                  }
+                                  className="hover:text-rose-300 cursor-pointer"
+                                  title="Xóa thể loại này"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </span>
+                            ))
+                          )}
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const val = surveyGenreInput.trim().toLowerCase();
+                              if (!val) return;
+                              onUpdateArtistGenres(keys, [...curGenres, val]);
+                              setSurveyGenreInput('');
+                              setSurveyNotice(`Đã thêm thể loại "${val}" (đồng bộ Race)`);
+                            }}
+                            className="inline-flex items-center gap-1"
+                          >
+                            <input
+                              type="text"
+                              value={surveyGenreInput}
+                              onChange={(e) => setSurveyGenreInput(e.target.value)}
+                              placeholder="+ thể loại (vd: j-pop, rock)..."
+                              className="w-44 bg-black/50 border border-white/15 rounded-full px-2.5 py-0.5 text-[11px] text-white focus:outline-none focus:border-purple-400"
+                            />
+                            <button
+                              type="submit"
+                              className="px-2.5 py-0.5 rounded-full bg-purple-400 text-black text-[10px] font-black cursor-pointer"
+                            >
+                              Lưu
+                            </button>
+                          </form>
+                        </>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           );
         })()
