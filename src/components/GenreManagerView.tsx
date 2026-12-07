@@ -43,8 +43,9 @@ export function GenreManagerView({
   // Mode panels: merge | fuse | weights | branch
   const [opMode, setOpMode] = useState<'merge' | 'fuse' | 'weights' | 'branch'>('merge');
 
-  // Merge state (e.g. rap + hip hop -> rap/hip hop)
+  // Merge state (e.g. rap + hip hop -> rap/hip hop, or append into existing)
   const [mergeTargetName, setMergeTargetName] = useState('');
+  const [mergeKeepOriginals, setMergeKeepOriginals] = useState(false);
 
   // Fuse state (e.g. pop + indie -> indie pop)
   const [fuseNewName, setFuseNewName] = useState('');
@@ -162,19 +163,26 @@ export function GenreManagerView({
   }
 
   function handleSaveWeightRule() {
-    const src = weightSourceGenre.trim().toLowerCase();
-    if (!src) return;
     const valid = weightParts.filter((p) => p.target.trim() && p.pct > 0);
+    const sources =
+      selectedGenres.size >= 2
+        ? Array.from(selectedGenres)
+        : weightSourceGenre.trim()
+          ? [weightSourceGenre.trim().toLowerCase()]
+          : [];
+    if (sources.length === 0) return;
     const next = { ...genreWeights };
-    if (valid.length === 0) {
-      delete next[src];
-    } else {
-      next[src] = valid.map((p) => ({ target: p.target.trim().toLowerCase(), pct: p.pct }));
+    for (const src of sources) {
+      if (valid.length === 0) {
+        delete next[src];
+      } else {
+        next[src] = valid.map((p) => ({ target: p.target.trim().toLowerCase(), pct: p.pct }));
+      }
     }
     setGenreWeights(next);
     saveGenreWeights(next);
     onRefreshGenres(
-      `Đã lưu tỉ lệ % cho "${src}" (${valid.map((v) => `${v.pct}% ${v.target}`).join(' + ')}) • Đã đồng bộ Race!`
+      `Đã lưu tỉ lệ % cho ${sources.join(', ')} (${valid.map((v) => `${v.pct}% ${v.target}`).join(' + ')}) • Đã đồng bộ Race!`
     );
   }
 
@@ -188,23 +196,26 @@ export function GenreManagerView({
   }
 
   function handleMerge() {
-    const target = mergeTargetName.trim().toLowerCase();
-    if (selectedGenres.size < 2 || !target) return;
+    const targets = mergeTargetName
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (selectedGenres.size < 1 || targets.length === 0) return;
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
       if (key === '__genre_weights__') continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
       if (clean.some((g) => selectedGenres.has(g))) {
-        const nextList = clean.map((g) => (selectedGenres.has(g) ? target : g));
-        updates[key] = Array.from(new Set(nextList));
+        const base = mergeKeepOriginals ? clean : clean.filter((g) => !selectedGenres.has(g));
+        updates[key] = Array.from(new Set([...base, ...targets]));
         count++;
       }
     }
     if (count > 0) {
       onBatchUpdateGenres(
         updates,
-        `Đã Merge [${Array.from(selectedGenres).join(' + ')}] → "${target}" (${count} mục nghệ sĩ)`
+        `Đã ${mergeKeepOriginals ? 'nối' : 'Merge'} [${Array.from(selectedGenres).join(' + ')}] → [${targets.join(', ')}] (${count} mục nghệ sĩ)`
       );
       setSelectedGenres(new Set());
       setMergeTargetName('');
@@ -212,8 +223,11 @@ export function GenreManagerView({
   }
 
   function handleFuse() {
-    const fused = fuseNewName.trim().toLowerCase();
-    if (selectedGenres.size < 2 || !fused) return;
+    const fusedList = fuseNewName
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (selectedGenres.size < 2 || fusedList.length === 0) return;
     const selArr = Array.from(selectedGenres);
     const updates: Record<string, string[]> = {};
     let count = 0;
@@ -226,35 +240,44 @@ export function GenreManagerView({
           : selArr.some((g) => clean.includes(g));
       if (matches) {
         const base = fuseReplaceSources ? clean.filter((g) => !selectedGenres.has(g)) : clean;
-        updates[key] = Array.from(new Set([...base, fused]));
+        updates[key] = Array.from(new Set([...base, ...fusedList]));
         count++;
       }
     }
     if (fuseSaveSplit) {
       const equalPct = Math.round(100 / selArr.length);
-      const nextW = {
-        ...genreWeights,
-        [fused]: selArr.map((g) => ({ target: g, pct: equalPct })),
-      };
+      const nextW = { ...genreWeights };
+      for (const f of fusedList) {
+        nextW[f] = selArr.map((g) => ({ target: g, pct: equalPct }));
+      }
       setGenreWeights(nextW);
       saveGenreWeights(nextW);
     }
     if (count > 0) {
       onBatchUpdateGenres(
         updates,
-        `Đã Fuse [${selArr.join(' + ')}] → "${fused}" (${count} mục nghệ sĩ)`
+        `Đã Fuse [${selArr.join(' + ')}] → [${fusedList.join(', ')}] (${count} mục nghệ sĩ)`
       );
     } else {
-      onRefreshGenres(`Đã tạo quy tắc Fuse "${fused}"`);
+      onRefreshGenres(`Đã tạo quy tắc Fuse [${fusedList.join(', ')}]`);
     }
     setSelectedGenres(new Set());
     setFuseNewName('');
   }
 
   function handleBranch() {
-    const src = branchSourceGenre.trim().toLowerCase();
-    const nextBranch = branchNewName.trim().toLowerCase();
-    if (!src || !nextBranch || branchSelectedArtists.size === 0) return;
+    const sources =
+      selectedGenres.size > 0
+        ? Array.from(selectedGenres)
+        : branchSourceGenre.trim()
+          ? [branchSourceGenre.trim().toLowerCase()]
+          : [];
+    const nextBranches = branchNewName
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (sources.length === 0 || nextBranches.length === 0 || branchSelectedArtists.size === 0) return;
+    const srcSet = new Set(sources);
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
@@ -263,15 +286,15 @@ export function GenreManagerView({
       if (!branchSelectedArtists.has(kl)) continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
       const nextList = branchKeepOriginal
-        ? [...clean, nextBranch]
-        : [...clean.filter((g) => g !== src), nextBranch];
+        ? [...clean, ...nextBranches]
+        : [...clean.filter((g) => !srcSet.has(g)), ...nextBranches];
       updates[key] = Array.from(new Set(nextList));
       count++;
     }
     if (count > 0) {
       onBatchUpdateGenres(
         updates,
-        `Đã Branch "${nextBranch}" từ "${src}" cho ${count} nghệ sĩ`
+        `Đã Branch [${nextBranches.join(', ')}] từ [${sources.join(', ')}] cho ${count} nghệ sĩ`
       );
       setBranchNewName('');
       setBranchSelectedArtists(new Set());
@@ -294,7 +317,22 @@ export function GenreManagerView({
     }
   }
 
-  const branchSummary = genreSummaries.find((g) => g.genre === branchSourceGenre);
+  const branchSources =
+    selectedGenres.size > 0
+      ? Array.from(selectedGenres)
+      : branchSourceGenre
+        ? [branchSourceGenre]
+        : [];
+  const branchArtistsList = useMemo(() => {
+    const map = new Map<string, { key: string; name: string; msPlayed: number }>();
+    for (const src of branchSources) {
+      const found = genreSummaries.find((g) => g.genre === src);
+      for (const a of found?.artists ?? []) {
+        if (!map.has(a.key)) map.set(a.key, a);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.msPlayed - a.msPlayed);
+  }, [branchSources, genreSummaries]);
 
   return (
     <div className="space-y-4">
@@ -397,16 +435,38 @@ export function GenreManagerView({
                 type="text"
                 value={mergeTargetName}
                 onChange={(e) => setMergeTargetName(e.target.value)}
-                placeholder="Tên gộp (vd: rap/hip hop)..."
-                className="bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400"
+                placeholder="Tên gộp / đích (vd: rap/hip hop, hoặc nhiều tên cách dấu phẩy)..."
+                className="w-64 bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400"
               />
+              <select
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) setMergeTargetName(e.target.value);
+                }}
+                className="bg-black/60 border border-white/15 rounded-full px-2.5 py-1.5 text-xs text-zinc-200 max-w-[180px]"
+              >
+                <option value="">Hoặc nối vào thể loại hiện có...</option>
+                {genreSummaries.map((g) => (
+                  <option key={g.genre} value={g.genre}>
+                    {g.genre} ({g.artists.length})
+                  </option>
+                ))}
+              </select>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mergeKeepOriginals}
+                  onChange={(e) => setMergeKeepOriginals(e.target.checked)}
+                />
+                Giữ thẻ cũ (chỉ nối thêm)
+              </label>
               <button
                 type="button"
-                disabled={selectedGenres.size < 2 || !mergeTargetName.trim()}
+                disabled={selectedGenres.size < 1 || !mergeTargetName.trim()}
                 onClick={handleMerge}
                 className="px-4 py-1.5 rounded-full bg-amber-400 text-black text-xs font-black disabled:opacity-40 cursor-pointer"
               >
-                Gộp (Merge)
+                {mergeKeepOriginals ? 'Nối vào đích' : 'Gộp (Merge)'}
               </button>
             </div>
           </div>
@@ -449,9 +509,23 @@ export function GenreManagerView({
                 type="text"
                 value={fuseNewName}
                 onChange={(e) => setFuseNewName(e.target.value)}
-                placeholder="Tên Fuse (vd: indie pop)..."
-                className="bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-white focus:outline-none focus:border-purple-400"
+                placeholder="Tên Fuse (vd: indie pop, hoặc cách nhau dấu phẩy)..."
+                className="w-60 bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-white focus:outline-none focus:border-purple-400"
               />
+              <select
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) setFuseNewName(e.target.value);
+                }}
+                className="bg-black/60 border border-white/15 rounded-full px-2.5 py-1.5 text-zinc-200 max-w-[170px]"
+              >
+                <option value="">Hoặc nối vào hiện có...</option>
+                {genreSummaries.map((g) => (
+                  <option key={g.genre} value={g.genre}>
+                    {g.genre}
+                  </option>
+                ))}
+              </select>
               <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -629,9 +703,23 @@ export function GenreManagerView({
                 type="text"
                 value={branchNewName}
                 onChange={(e) => setBranchNewName(e.target.value)}
-                placeholder="Tên nhánh mới..."
-                className="bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-white focus:outline-none focus:border-cyan-400"
+                placeholder="Tên nhánh (2+ tên cách dấu phẩy)..."
+                className="w-56 bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-white focus:outline-none focus:border-cyan-400"
               />
+              <select
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) setBranchNewName(e.target.value);
+                }}
+                className="bg-black/60 border border-white/15 rounded-full px-2.5 py-1.5 text-zinc-200 max-w-[170px]"
+              >
+                <option value="">Hoặc nối vào hiện có...</option>
+                {genreSummaries.map((g) => (
+                  <option key={g.genre} value={g.genre}>
+                    {g.genre}
+                  </option>
+                ))}
+              </select>
               <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -642,7 +730,7 @@ export function GenreManagerView({
               </label>
               <button
                 type="button"
-                disabled={!branchSourceGenre || !branchNewName.trim() || branchSelectedArtists.size === 0}
+                disabled={branchSources.length === 0 || !branchNewName.trim() || branchSelectedArtists.size === 0}
                 onClick={handleBranch}
                 className="px-4 py-1.5 rounded-full bg-cyan-400 text-black font-black disabled:opacity-40 cursor-pointer"
               >
@@ -650,9 +738,9 @@ export function GenreManagerView({
               </button>
             </div>
 
-            {branchSummary && (
+            {branchArtistsList.length > 0 && (
               <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 max-h-40 overflow-y-auto flex flex-wrap gap-1.5">
-                {branchSummary.artists.map((a) => {
+                {branchArtistsList.map((a) => {
                   const checked = branchSelectedArtists.has(a.key);
                   return (
                     <button
