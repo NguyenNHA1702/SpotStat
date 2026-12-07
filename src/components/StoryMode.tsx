@@ -2745,7 +2745,7 @@ export function StoryMode({
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -18 }}
-              className="w-full max-w-4xl space-y-5"
+              className="w-full max-w-4xl mx-auto space-y-5"
             >
               <div className="text-center space-y-2">
                 <div className="text-xs font-bold uppercase tracking-widest text-amber-300 flex items-center justify-center gap-1.5">
@@ -2932,7 +2932,7 @@ export function StoryMode({
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -18 }}
-              className="w-full max-w-4xl space-y-4"
+              className="w-full max-w-4xl mx-auto space-y-4"
             >
               <div className="text-center space-y-1.5">
                 <div className="text-xs font-bold uppercase tracking-widest text-cyan-300">
@@ -3113,7 +3113,7 @@ export function StoryMode({
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -18 }}
-              className="w-full max-w-4xl space-y-5"
+              className="w-full max-w-4xl mx-auto space-y-5"
             >
               {(() => {
                 const rawPool =
