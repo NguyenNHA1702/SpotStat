@@ -900,16 +900,28 @@ export function computeRaceData(
       monthlyGenres.set(period, gMap);
     }
     const seenGenres = new Set<string>();
+    const weightsMap = parseGenreWeights(artistGenresMap);
     for (const a of artists) {
       const gs = artistGenresMap[a.toLowerCase()] ?? [];
       for (const g of gs) {
         const gKey = g.toLowerCase();
         if (!seenGenres.has(gKey)) {
           seenGenres.add(gKey);
-          const prevG = gMap.get(gKey) ?? { displayName: g, ms: 0, plays: 0 };
-          prevG.ms += r.msPlayed;
-          prevG.plays += 1;
-          gMap.set(gKey, prevG);
+          const comps = weightsMap.get(gKey);
+          if (comps && comps.length > 0) {
+            for (const c of comps) {
+              const ck = c.target.toLowerCase();
+              const prevG = gMap.get(ck) ?? { displayName: c.target, ms: 0, plays: 0 };
+              prevG.ms += r.msPlayed * c.ratio;
+              prevG.plays += c.ratio;
+              gMap.set(ck, prevG);
+            }
+          } else {
+            const prevG = gMap.get(gKey) ?? { displayName: g, ms: 0, plays: 0 };
+            prevG.ms += r.msPlayed;
+            prevG.plays += 1;
+            gMap.set(gKey, prevG);
+          }
         }
       }
     }
@@ -1304,6 +1316,39 @@ function splitArtistNames(artistName: string): string[] {
   return parts.length > 0 ? parts : ['Unknown Artist'];
 }
 
+function parseGenreWeights(
+  artistGenresMap: Record<string, string[]>
+): Map<string, Array<{ target: string; ratio: number }>> {
+  const map = new Map<string, Array<{ target: string; ratio: number }>>();
+  const encoded = artistGenresMap['__genre_weights__'];
+  if (!Array.isArray(encoded)) return map;
+  for (const ruleStr of encoded) {
+    const eqIdx = ruleStr.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const src = ruleStr.slice(0, eqIdx).trim().toLowerCase();
+    const rhs = ruleStr.slice(eqIdx + 1);
+    const parts: Array<{ target: string; weight: number }> = [];
+    let total = 0;
+    for (const seg of rhs.split(',')) {
+      const colIdx = seg.lastIndexOf(':');
+      if (colIdx <= 0) continue;
+      const target = seg.slice(0, colIdx).trim().toLowerCase();
+      const w = Number(seg.slice(colIdx + 1));
+      if (target && Number.isFinite(w) && w > 0) {
+        parts.push({ target, weight: w });
+        total += w;
+      }
+    }
+    if (parts.length > 0 && total > 0) {
+      map.set(
+        src,
+        parts.map((p) => ({ target: p.target, ratio: p.weight / total }))
+      );
+    }
+  }
+  return map;
+}
+
 function accumulateArtistGenres(
   genreMap: Map<string, ShareAccEntry>,
   artists: string[],
@@ -1322,9 +1367,17 @@ function accumulateArtistGenres(
     return;
   }
 
+  const weightsMap = parseGenreWeights(artistGenresMap);
   const shareMs = msPlayed / matchedGenres.size;
   for (const g of matchedGenres) {
-    addShareAcc(genreMap, g.toLowerCase(), g, shareMs, 1);
+    const comps = weightsMap.get(g.toLowerCase());
+    if (comps && comps.length > 0) {
+      for (const c of comps) {
+        addShareAcc(genreMap, c.target.toLowerCase(), c.target, shareMs * c.ratio, c.ratio);
+      }
+    } else {
+      addShareAcc(genreMap, g.toLowerCase(), g, shareMs, 1);
+    }
   }
 }
 

@@ -4,20 +4,29 @@ import {
   GitBranch,
   Layers,
   Merge,
+  Percent,
+  Plus,
   Search,
   Sparkles,
   Tag,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { HistoryStats } from '../types/history';
 import type { SpotifyArtistItem } from '../types/recap';
 import { formatMinutes } from '../lib/statFormat';
+import {
+  loadGenreWeights,
+  saveGenreWeights,
+  type GenreWeightPart,
+} from '../lib/spotifyApi';
 
 interface GenreManagerViewProps {
   artistGenresMap: Record<string, string[]>;
   topArtists: SpotifyArtistItem[];
   historyStats: HistoryStats | null;
   onBatchUpdateGenres: (updates: Record<string, string[]>, noticeMsg: string) => void;
+  onRefreshGenres: (noticeMsg: string) => void;
 }
 
 export function GenreManagerView({
@@ -25,29 +34,38 @@ export function GenreManagerView({
   topArtists,
   historyStats,
   onBatchUpdateGenres,
+  onRefreshGenres,
 }: GenreManagerViewProps) {
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<'artists' | 'minutes' | 'name'>('artists');
   const [selectedGenres, setSelectedGenres] = useState<Set<string>>(new Set());
 
-  // Mode panels: merge | branch | fuse
-  const [opMode, setOpMode] = useState<'merge' | 'branch' | 'fuse'>('merge');
+  // Mode panels: merge | fuse | weights | branch
+  const [opMode, setOpMode] = useState<'merge' | 'fuse' | 'weights' | 'branch'>('merge');
 
-  // Merge state
+  // Merge state (e.g. rap + hip hop -> rap/hip hop)
   const [mergeTargetName, setMergeTargetName] = useState('');
 
-  // Branch state
+  // Fuse state (e.g. pop + indie -> indie pop)
+  const [fuseNewName, setFuseNewName] = useState('');
+  const [fuseLogic, setFuseLogic] = useState<'and' | 'or'>('and');
+  const [fuseReplaceSources, setFuseReplaceSources] = useState(true);
+  const [fuseSaveSplit, setFuseSaveSplit] = useState(true);
+
+  // Composition % Weights state (e.g. vocaloid = 60% vocaloid + 40% electronic)
+  const [genreWeights, setGenreWeights] = useState<Record<string, GenreWeightPart[]>>(() =>
+    loadGenreWeights()
+  );
+  const [weightSourceGenre, setWeightSourceGenre] = useState('');
+  const [weightParts, setWeightParts] = useState<GenreWeightPart[]>([]);
+  const [weightAddTarget, setWeightAddTarget] = useState('');
+
+  // Branch state (split subset of artists from a broad genre)
   const [branchSourceGenre, setBranchSourceGenre] = useState('');
   const [branchNewName, setBranchNewName] = useState('');
   const [branchSelectedArtists, setBranchSelectedArtists] = useState<Set<string>>(new Set());
   const [branchKeepOriginal, setBranchKeepOriginal] = useState(false);
 
-  // Fuse state
-  const [fuseNewName, setFuseNewName] = useState('');
-  const [fuseLogic, setFuseLogic] = useState<'and' | 'or'>('and');
-  const [fuseReplaceSources, setFuseReplaceSources] = useState(false);
-
-  // Build normalized artist -> genres map (deduplicating Spotify IDs vs names cleanly)
   const artistStatsByName = useMemo(() => {
     const map = new Map<string, { msPlayed: number; plays: number }>();
     for (const a of historyStats?.topArtists ?? []) {
@@ -56,14 +74,17 @@ export function GenreManagerView({
     return map;
   }, [historyStats]);
 
-  // All distinct artist keys with readable display name
   const artistEntries = useMemo(() => {
     const map = new Map<string, { key: string; name: string; genres: string[]; msPlayed: number }>();
     const topById = new Map<string, SpotifyArtistItem>();
     for (const a of topArtists) {
       if (a.id) topById.set(a.id.toLowerCase(), a);
       const k = a.name.toLowerCase();
-      const gs = artistGenresMap[k] ?? (a.id ? artistGenresMap[a.id.toLowerCase()] : undefined) ?? a.genres ?? [];
+      const gs =
+        artistGenresMap[k] ??
+        (a.id ? artistGenresMap[a.id.toLowerCase()] : undefined) ??
+        a.genres ??
+        [];
       map.set(k, {
         key: k,
         name: a.name,
@@ -73,7 +94,7 @@ export function GenreManagerView({
     }
     for (const [rawKey, gs] of Object.entries(artistGenresMap)) {
       const k = rawKey.toLowerCase();
-      if (topById.has(k)) continue; // avoid duplicating ID keys when name key already exists
+      if (k === '__genre_weights__' || topById.has(k)) continue;
       if (!map.has(k)) {
         map.set(k, {
           key: k,
@@ -86,7 +107,6 @@ export function GenreManagerView({
     return Array.from(map.values());
   }, [artistGenresMap, topArtists, artistStatsByName]);
 
-  // Aggregate Genre Stats
   const genreSummaries = useMemo(() => {
     const acc = new Map<
       string,
@@ -106,7 +126,9 @@ export function GenreManagerView({
         ...entry,
         artists: entry.artists.sort((a, b) => b.msPlayed - a.msPlayed),
       }))
-      .filter((g) => !q || g.genre.includes(q) || g.artists.some((a) => a.name.toLowerCase().includes(q)))
+      .filter(
+        (g) => !q || g.genre.includes(q) || g.artists.some((a) => a.name.toLowerCase().includes(q))
+      )
       .sort((a, b) => {
         if (sortBy === 'minutes') return b.totalMs - a.totalMs || b.artists.length - a.artists.length;
         if (sortBy === 'name') return a.genre.localeCompare(b.genre);
@@ -119,8 +141,50 @@ export function GenreManagerView({
       const next = new Set(prev);
       if (next.has(g)) next.delete(g);
       else next.add(g);
+      const arr = Array.from(next);
+      if (arr.length === 2) {
+        setMergeTargetName((cur) => cur || `${arr[0]}/${arr[1]}`);
+        setFuseNewName((cur) => cur || `${arr[1]} ${arr[0]}`);
+      }
       return next;
     });
+  }
+
+  function openWeightEditor(genre: string) {
+    setOpMode('weights');
+    setWeightSourceGenre(genre);
+    const existing = genreWeights[genre];
+    if (existing && existing.length > 0) {
+      setWeightParts(existing);
+    } else {
+      setWeightParts([{ target: genre, pct: 60 }, { target: 'electronic', pct: 40 }]);
+    }
+  }
+
+  function handleSaveWeightRule() {
+    const src = weightSourceGenre.trim().toLowerCase();
+    if (!src) return;
+    const valid = weightParts.filter((p) => p.target.trim() && p.pct > 0);
+    const next = { ...genreWeights };
+    if (valid.length === 0) {
+      delete next[src];
+    } else {
+      next[src] = valid.map((p) => ({ target: p.target.trim().toLowerCase(), pct: p.pct }));
+    }
+    setGenreWeights(next);
+    saveGenreWeights(next);
+    onRefreshGenres(
+      `Đã lưu tỉ lệ % cho "${src}" (${valid.map((v) => `${v.pct}% ${v.target}`).join(' + ')}) • Đã đồng bộ Race!`
+    );
+  }
+
+  function handleClearWeightRule(src: string) {
+    const next = { ...genreWeights };
+    delete next[src];
+    setGenreWeights(next);
+    saveGenreWeights(next);
+    if (weightSourceGenre === src) setWeightParts([]);
+    onRefreshGenres(`Đã xóa tỉ lệ % của "${src}"`);
   }
 
   function handleMerge() {
@@ -129,6 +193,7 @@ export function GenreManagerView({
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
+      if (key === '__genre_weights__') continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
       if (clean.some((g) => selectedGenres.has(g))) {
         const nextList = clean.map((g) => (selectedGenres.has(g) ? target : g));
@@ -139,11 +204,51 @@ export function GenreManagerView({
     if (count > 0) {
       onBatchUpdateGenres(
         updates,
-        `Đã Merge ${selectedGenres.size} thể loại thành "${target}" (${count} mục nghệ sĩ, đồng bộ Race)`
+        `Đã Merge [${Array.from(selectedGenres).join(' + ')}] → "${target}" (${count} mục nghệ sĩ)`
       );
       setSelectedGenres(new Set());
       setMergeTargetName('');
     }
+  }
+
+  function handleFuse() {
+    const fused = fuseNewName.trim().toLowerCase();
+    if (selectedGenres.size < 2 || !fused) return;
+    const selArr = Array.from(selectedGenres);
+    const updates: Record<string, string[]> = {};
+    let count = 0;
+    for (const [key, gs] of Object.entries(artistGenresMap)) {
+      if (key === '__genre_weights__') continue;
+      const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
+      const matches =
+        fuseLogic === 'and'
+          ? selArr.every((g) => clean.includes(g))
+          : selArr.some((g) => clean.includes(g));
+      if (matches) {
+        const base = fuseReplaceSources ? clean.filter((g) => !selectedGenres.has(g)) : clean;
+        updates[key] = Array.from(new Set([...base, fused]));
+        count++;
+      }
+    }
+    if (fuseSaveSplit) {
+      const equalPct = Math.round(100 / selArr.length);
+      const nextW = {
+        ...genreWeights,
+        [fused]: selArr.map((g) => ({ target: g, pct: equalPct })),
+      };
+      setGenreWeights(nextW);
+      saveGenreWeights(nextW);
+    }
+    if (count > 0) {
+      onBatchUpdateGenres(
+        updates,
+        `Đã Fuse [${selArr.join(' + ')}] → "${fused}" (${count} mục nghệ sĩ)`
+      );
+    } else {
+      onRefreshGenres(`Đã tạo quy tắc Fuse "${fused}"`);
+    }
+    setSelectedGenres(new Set());
+    setFuseNewName('');
   }
 
   function handleBranch() {
@@ -153,6 +258,7 @@ export function GenreManagerView({
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
+      if (key === '__genre_weights__') continue;
       const kl = key.toLowerCase();
       if (!branchSelectedArtists.has(kl)) continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
@@ -165,38 +271,10 @@ export function GenreManagerView({
     if (count > 0) {
       onBatchUpdateGenres(
         updates,
-        `Đã Branch "${nextBranch}" từ "${src}" cho ${count} nghệ sĩ (đồng bộ Race)`
+        `Đã Branch "${nextBranch}" từ "${src}" cho ${count} nghệ sĩ`
       );
       setBranchNewName('');
       setBranchSelectedArtists(new Set());
-    }
-  }
-
-  function handleFuse() {
-    const fused = fuseNewName.trim().toLowerCase();
-    if (selectedGenres.size < 2 || !fused) return;
-    const selArr = Array.from(selectedGenres);
-    const updates: Record<string, string[]> = {};
-    let count = 0;
-    for (const [key, gs] of Object.entries(artistGenresMap)) {
-      const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
-      const matches =
-        fuseLogic === 'and'
-          ? selArr.every((g) => clean.includes(g))
-          : selArr.some((g) => clean.includes(g));
-      if (matches) {
-        const base = fuseReplaceSources ? clean.filter((g) => !selectedGenres.has(g)) : clean;
-        updates[key] = Array.from(new Set([...base, fused]));
-        count++;
-      }
-    }
-    if (count > 0) {
-      onBatchUpdateGenres(
-        updates,
-        `Đã Fuse [${selArr.join(fuseLogic === 'and' ? ' + ' : ' / ')}] → "${fused}" (${count} mục nghệ sĩ)`
-      );
-      setSelectedGenres(new Set());
-      setFuseNewName('');
     }
   }
 
@@ -204,6 +282,7 @@ export function GenreManagerView({
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
+      if (key === '__genre_weights__') continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
       if (clean.includes(genreToDelete)) {
         updates[key] = clean.filter((g) => g !== genreToDelete);
@@ -221,36 +300,46 @@ export function GenreManagerView({
     <div className="space-y-4">
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 bg-black/35 p-1 rounded-full border border-white/10 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 bg-black/35 p-1 rounded-full border border-white/10 text-xs">
           <button
             type="button"
             onClick={() => setOpMode('merge')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-bold cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-bold cursor-pointer ${
               opMode === 'merge' ? 'bg-amber-400 text-black' : 'text-zinc-300 hover:text-white'
             }`}
           >
             <Merge className="w-3.5 h-3.5" />
-            Merge (Gộp thừa)
-          </button>
-          <button
-            type="button"
-            onClick={() => setOpMode('branch')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-bold cursor-pointer ${
-              opMode === 'branch' ? 'bg-cyan-400 text-black' : 'text-zinc-300 hover:text-white'
-            }`}
-          >
-            <GitBranch className="w-3.5 h-3.5" />
-            Branch (Tách nhánh)
+            Merge (rap + hip hop → rap/hip hop)
           </button>
           <button
             type="button"
             onClick={() => setOpMode('fuse')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-bold cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-bold cursor-pointer ${
               opMode === 'fuse' ? 'bg-purple-400 text-black' : 'text-zinc-300 hover:text-white'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Fuse (Hòa trộn)
+            Fuse (pop + indie → indie pop)
+          </button>
+          <button
+            type="button"
+            onClick={() => setOpMode('weights')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-bold cursor-pointer ${
+              opMode === 'weights' ? 'bg-emerald-400 text-black' : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            <Percent className="w-3.5 h-3.5" />
+            Tỉ lệ % (vd: vocaloid = 40% electronic)
+          </button>
+          <button
+            type="button"
+            onClick={() => setOpMode('branch')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-bold cursor-pointer ${
+              opMode === 'branch' ? 'bg-cyan-400 text-black' : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            Branch (Tách nghệ sĩ)
           </button>
         </div>
 
@@ -276,7 +365,7 @@ export function GenreManagerView({
             ))}
           </div>
 
-          <div className="relative w-52">
+          <div className="relative w-48">
             <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -289,51 +378,228 @@ export function GenreManagerView({
         </div>
       </div>
 
-      {/* Operation Workbench (Merge / Branch / Fuse) */}
+      {/* Operation Workbench */}
       <div className="p-4 rounded-2xl glass-card border border-white/15 space-y-3">
         {opMode === 'merge' && (
           <div className="space-y-2.5">
             <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
               <Merge className="w-4 h-4" />
-              Merge • Chọn 2+ thể loại bên dưới để gộp thành 1 thể loại chuẩn (ảnh hưởng cả Bar Chart Race)
+              Merge • Chọn 2+ thể loại trùng/gần nghĩa (vd: rap + hip hop) để gộp thành 1 thể loại (vd: rap/hip hop)
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-zinc-400">
                 Đã chọn ({selectedGenres.size}):{' '}
                 <span className="text-white font-semibold">
-                  {selectedGenres.size > 0 ? Array.from(selectedGenres).join(', ') : 'Chưa chọn'}
+                  {selectedGenres.size > 0 ? Array.from(selectedGenres).join(' + ') : 'Tick các thẻ bên dưới'}
                 </span>
               </span>
               <input
                 type="text"
                 value={mergeTargetName}
                 onChange={(e) => setMergeTargetName(e.target.value)}
-                placeholder="Tên thể loại đích (vd: k-pop)..."
+                placeholder="Tên gộp (vd: rap/hip hop)..."
                 className="bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400"
               />
-              {selectedGenres.size > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {Array.from(selectedGenres).map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() => setMergeTargetName(g)}
-                      className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-amber-400/25 text-[10px] text-zinc-200 cursor-pointer"
-                    >
-                      Dùng "{g}"
-                    </button>
-                  ))}
-                </div>
-              )}
               <button
                 type="button"
                 disabled={selectedGenres.size < 2 || !mergeTargetName.trim()}
                 onClick={handleMerge}
                 className="px-4 py-1.5 rounded-full bg-amber-400 text-black text-xs font-black disabled:opacity-40 cursor-pointer"
               >
-                Gộp thành 1 thể loại
+                Gộp (Merge)
               </button>
             </div>
+          </div>
+        )}
+
+        {opMode === 'fuse' && (
+          <div className="space-y-2.5">
+            <div className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4" />
+              Fuse • Hòa trộn 2+ thể loại thành thể loại lai mới (vd: pop + indie → indie pop)
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-zinc-400">
+                Đã chọn ({selectedGenres.size}):{' '}
+                <span className="text-white font-semibold">
+                  {selectedGenres.size > 0 ? Array.from(selectedGenres).join(' + ') : 'Tick các thẻ bên dưới'}
+                </span>
+              </span>
+              <div className="flex items-center gap-1 bg-black/40 p-0.5 rounded-full">
+                <button
+                  type="button"
+                  onClick={() => setFuseLogic('and')}
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer ${
+                    fuseLogic === 'and' ? 'bg-purple-400 text-black' : 'text-zinc-300'
+                  }`}
+                >
+                  Có CẢ 2 (AND)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFuseLogic('or')}
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer ${
+                    fuseLogic === 'or' ? 'bg-purple-400 text-black' : 'text-zinc-300'
+                  }`}
+                >
+                  Có 1 TRONG 2 (OR)
+                </button>
+              </div>
+              <input
+                type="text"
+                value={fuseNewName}
+                onChange={(e) => setFuseNewName(e.target.value)}
+                placeholder="Tên Fuse (vd: indie pop)..."
+                className="bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-white focus:outline-none focus:border-purple-400"
+              />
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fuseReplaceSources}
+                  onChange={(e) => setFuseReplaceSources(e.target.checked)}
+                />
+                Thay thế thẻ gốc
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-emerald-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fuseSaveSplit}
+                  onChange={(e) => setFuseSaveSplit(e.target.checked)}
+                />
+                Chia đều % cho Race
+              </label>
+              <button
+                type="button"
+                disabled={selectedGenres.size < 2 || !fuseNewName.trim()}
+                onClick={handleFuse}
+                className="px-4 py-1.5 rounded-full bg-purple-400 text-black font-black disabled:opacity-40 cursor-pointer"
+              >
+                Tạo Fuse
+              </button>
+            </div>
+          </div>
+        )}
+
+        {opMode === 'weights' && (
+          <div className="space-y-3">
+            <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+              <Percent className="w-4 h-4" />
+              Cấu hình tỉ lệ % thành phần (vd: vocaloid = 60% vocaloid + 40% electronic — chia phút nghe trong Bar Chart Race & Screen Time)
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={weightSourceGenre}
+                onChange={(e) => openWeightEditor(e.target.value)}
+                className="bg-black/60 border border-white/15 rounded-full px-3 py-1.5 text-white"
+              >
+                <option value="">Chọn thể loại để chia %...</option>
+                {genreSummaries.map((g) => (
+                  <option key={g.genre} value={g.genre}>
+                    {g.genre} ({g.artists.length} nghệ sĩ)
+                  </option>
+                ))}
+              </select>
+
+              {weightSourceGenre && (
+                <>
+                  <input
+                    type="text"
+                    value={weightAddTarget}
+                    onChange={(e) => setWeightAddTarget(e.target.value)}
+                    placeholder="+ thêm thành phần (vd: electronic)..."
+                    className="bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-white focus:outline-none focus:border-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = weightAddTarget.trim().toLowerCase();
+                      if (!t) return;
+                      if (!weightParts.some((p) => p.target === t)) {
+                        setWeightParts((prev) => [...prev, { target: t, pct: 25 }]);
+                      }
+                      setWeightAddTarget('');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Thêm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveWeightRule}
+                    className="px-4 py-1.5 rounded-full bg-emerald-400 text-black font-black cursor-pointer"
+                  >
+                    Lưu tỉ lệ % (Đồng bộ Race)
+                  </button>
+                </>
+              )}
+            </div>
+
+            {weightSourceGenre && weightParts.length > 0 && (
+              <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2">
+                {(() => {
+                  const totalPct = weightParts.reduce((s, p) => s + p.pct, 0) || 1;
+                  return weightParts.map((part, idx) => (
+                    <div key={part.target} className="flex items-center gap-3 text-xs">
+                      <span className="w-32 truncate font-bold text-white">{part.target}</span>
+                      <input
+                        type="range"
+                        min={5}
+                        max={100}
+                        step={5}
+                        value={part.pct}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setWeightParts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, pct: v } : x))
+                          );
+                        }}
+                        className="flex-1 accent-emerald-400 cursor-pointer"
+                      />
+                      <span className="w-24 text-right font-mono text-emerald-300 font-bold">
+                        {part.pct}% ({Math.round((part.pct / totalPct) * 100)}% thực)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWeightParts((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-zinc-500 hover:text-rose-300 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ));
+                })()}
+              </div>
+            )}
+
+            {/* Existing saved % rules */}
+            {Object.keys(genreWeights).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {Object.entries(genreWeights).map(([src, parts]) => (
+                  <div
+                    key={src}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[10px] text-emerald-200"
+                  >
+                    <span
+                      onClick={() => openWeightEditor(src)}
+                      className="font-bold cursor-pointer hover:underline"
+                    >
+                      {src} = {parts.map((p) => `${p.pct}% ${p.target}`).join(' + ')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleClearWeightRule(src)}
+                      className="hover:text-rose-300 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -341,7 +607,7 @@ export function GenreManagerView({
           <div className="space-y-3">
             <div className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
               <GitBranch className="w-4 h-4" />
-              Branch • Tách 1 nhánh thể loại con từ 1 thể loại rộng (vd: tách "j-pop" hoặc "v-pop" từ "pop")
+              Branch • Tách một nhóm nghệ sĩ từ thể loại rộng sang nhánh con mới
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <select
@@ -352,7 +618,7 @@ export function GenreManagerView({
                 }}
                 className="bg-black/60 border border-white/15 rounded-full px-3 py-1.5 text-white"
               >
-                <option value="">Chọn thể loại gốc để tách...</option>
+                <option value="">Chọn thể loại gốc...</option>
                 {genreSummaries.map((g) => (
                   <option key={g.genre} value={g.genre}>
                     {g.genre} ({g.artists.length} nghệ sĩ)
@@ -363,7 +629,7 @@ export function GenreManagerView({
                 type="text"
                 value={branchNewName}
                 onChange={(e) => setBranchNewName(e.target.value)}
-                placeholder="Tên nhánh mới (vd: j-rock)..."
+                placeholder="Tên nhánh mới..."
                 className="bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-white focus:outline-none focus:border-cyan-400"
               />
               <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
@@ -372,7 +638,7 @@ export function GenreManagerView({
                   checked={branchKeepOriginal}
                   onChange={(e) => setBranchKeepOriginal(e.target.checked)}
                 />
-                Giữ lại cả thể loại gốc
+                Giữ lại thể loại gốc
               </label>
               <button
                 type="button"
@@ -380,7 +646,7 @@ export function GenreManagerView({
                 onClick={handleBranch}
                 className="px-4 py-1.5 rounded-full bg-cyan-400 text-black font-black disabled:opacity-40 cursor-pointer"
               >
-                Tách nhánh ({branchSelectedArtists.size} nghệ sĩ)
+                Tách nhánh ({branchSelectedArtists.size})
               </button>
             </div>
 
@@ -415,72 +681,13 @@ export function GenreManagerView({
             )}
           </div>
         )}
-
-        {opMode === 'fuse' && (
-          <div className="space-y-2.5">
-            <div className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4" />
-              Fuse • Hòa trộn 2+ thể loại thành thể loại lai mới (vd: rock + electronic → electronic rock)
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-zinc-400">
-                Đã chọn ({selectedGenres.size}):{' '}
-                <span className="text-white font-semibold">
-                  {selectedGenres.size > 0 ? Array.from(selectedGenres).join(' + ') : 'Chưa chọn'}
-                </span>
-              </span>
-              <div className="flex items-center gap-1 bg-black/40 p-0.5 rounded-full">
-                <button
-                  type="button"
-                  onClick={() => setFuseLogic('and')}
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer ${
-                    fuseLogic === 'and' ? 'bg-purple-400 text-black' : 'text-zinc-300'
-                  }`}
-                >
-                  Có CẢ 2 (AND)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFuseLogic('or')}
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer ${
-                    fuseLogic === 'or' ? 'bg-purple-400 text-black' : 'text-zinc-300'
-                  }`}
-                >
-                  Có 1 TRONG 2 (OR)
-                </button>
-              </div>
-              <input
-                type="text"
-                value={fuseNewName}
-                onChange={(e) => setFuseNewName(e.target.value)}
-                placeholder="Tên thể loại Fuse (vd: anime rock)..."
-                className="bg-black/50 border border-white/15 rounded-full px-3 py-1.5 text-white focus:outline-none focus:border-purple-400"
-              />
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={fuseReplaceSources}
-                  onChange={(e) => setFuseReplaceSources(e.target.checked)}
-                />
-                Thay thế các thể loại gốc
-              </label>
-              <button
-                type="button"
-                disabled={selectedGenres.size < 2 || !fuseNewName.trim()}
-                onClick={handleFuse}
-                className="px-4 py-1.5 rounded-full bg-purple-400 text-black font-black disabled:opacity-40 cursor-pointer"
-              >
-                Tạo Fuse
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* All Existing Genres Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
         {genreSummaries.map((g) => {
           const isSel = selectedGenres.has(g.genre);
+          const weightRule = genreWeights[g.genre];
           return (
             <div
               key={g.genre}
@@ -519,12 +726,23 @@ export function GenreManagerView({
                     type="button"
                     onClick={(ev) => {
                       ev.stopPropagation();
+                      openWeightEditor(g.genre);
+                    }}
+                    className="p-1 rounded-md bg-white/5 hover:bg-emerald-500/25 text-zinc-400 hover:text-emerald-200 cursor-pointer"
+                    title="Chỉnh tỉ lệ % thành phần (vd: 40% electronic)"
+                  >
+                    <Percent className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
                       setOpMode('branch');
                       setBranchSourceGenre(g.genre);
                       setBranchSelectedArtists(new Set());
                     }}
                     className="p-1 rounded-md bg-white/5 hover:bg-cyan-500/25 text-zinc-400 hover:text-cyan-200 cursor-pointer"
-                    title="Tách nhánh (Branch) từ thể loại này"
+                    title="Tách nhánh (Branch)"
                   >
                     <GitBranch className="w-3 h-3" />
                   </button>
@@ -535,12 +753,18 @@ export function GenreManagerView({
                       handleDeleteGenreGlobal(g.genre);
                     }}
                     className="p-1 rounded-md bg-white/5 hover:bg-rose-500/25 text-zinc-400 hover:text-rose-200 cursor-pointer"
-                    title="Xóa thể loại này khỏi toàn bộ nghệ sĩ"
+                    title="Xóa thể loại này"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
               </div>
+
+              {weightRule && weightRule.length > 0 && (
+                <div className="text-[10px] text-emerald-300 font-semibold truncate">
+                  {weightRule.map((p) => `${p.pct}% ${p.target}`).join(' + ')}
+                </div>
+              )}
 
               <div className="text-[10px] text-zinc-400 truncate">
                 {g.artists

@@ -580,6 +580,45 @@ export async function setPlaybackVolume(
 
 const GENRE_CACHE_KEY = 'spotify_recap_artist_genres_v1';
 const GENRE_OVERRIDE_KEY = 'spotify_recap_artist_genre_overrides_v1';
+const GENRE_WEIGHTS_KEY = 'spotify_recap_genre_weights_v1';
+
+export interface GenreWeightPart {
+  target: string;
+  pct: number;
+}
+
+export function loadGenreWeights(): Record<string, GenreWeightPart[]> {
+  try {
+    const raw = localStorage.getItem(GENRE_WEIGHTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, GenreWeightPart[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveGenreWeights(map: Record<string, GenreWeightPart[]>): void {
+  try {
+    localStorage.setItem(GENRE_WEIGHTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function encodeGenreWeights(map: Record<string, GenreWeightPart[]>): string[] {
+  const out: string[] = [];
+  for (const [src, parts] of Object.entries(map)) {
+    const valid = (parts ?? []).filter((p) => p.target.trim() && p.pct > 0);
+    if (valid.length === 0) continue;
+    out.push(
+      `${src.trim().toLowerCase()}=${valid
+        .map((p) => `${p.target.trim().toLowerCase()}:${p.pct}`)
+        .join(',')}`
+    );
+  }
+  return out;
+}
 
 export function loadArtistGenreOverrides(): Record<string, string[]> {
   try {
@@ -635,6 +674,7 @@ export function saveBatchArtistGenresOverride(updates: Record<string, string[]>)
 export function resetArtistGenreOverrides(): void {
   try {
     localStorage.removeItem(GENRE_OVERRIDE_KEY);
+    localStorage.removeItem(GENRE_WEIGHTS_KEY);
   } catch {
     // Ignore storage errors
   }
@@ -645,7 +685,17 @@ export function loadCachedArtistGenres(): Record<string, string[]> {
     const raw = localStorage.getItem(GENRE_CACHE_KEY);
     const base = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
     const overrides = loadArtistGenreOverrides();
-    return { ...(base && typeof base === 'object' ? base : {}), ...overrides };
+    const merged: Record<string, string[]> = {
+      ...(base && typeof base === 'object' ? base : {}),
+      ...overrides,
+    };
+    const encodedWeights = encodeGenreWeights(loadGenreWeights());
+    if (encodedWeights.length > 0) {
+      merged['__genre_weights__'] = encodedWeights;
+    } else {
+      delete merged['__genre_weights__'];
+    }
+    return merged;
   } catch {
     return {};
   }

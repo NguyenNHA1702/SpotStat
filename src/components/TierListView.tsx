@@ -2120,7 +2120,8 @@ export function TierListView({
 
                 // Count existing genres across library
                 const freq = new Map<string, number>();
-                Object.values(artistGenresMap).forEach((arr) => {
+                Object.entries(artistGenresMap).forEach(([k, arr]) => {
+                  if (k === '__genre_weights__') return;
                   (arr ?? []).forEach((g) => {
                     const gl = g.trim().toLowerCase();
                     if (gl) freq.set(gl, (freq.get(gl) ?? 0) + 1);

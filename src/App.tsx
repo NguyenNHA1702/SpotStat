@@ -3718,6 +3718,11 @@ export function App() {
                   setNotice(noticeMsg);
                   setTimeout(() => setNotice(null), 4000);
                 }}
+                onRefreshGenres={(noticeMsg) => {
+                  setArtistGenresMap(loadCachedArtistGenres());
+                  setNotice(noticeMsg);
+                  setTimeout(() => setNotice(null), 4000);
+                }}
               />
             )}
 
