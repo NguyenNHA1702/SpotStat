@@ -1884,12 +1884,98 @@ export function TierListView({
                   </div>
 
                   {!refIntensity || maxISteps === 0 ? (
-                    <div className="p-4 rounded-xl bg-white/[0.03] border border-dashed border-cyan-400/30 text-xs text-zinc-300 space-y-1">
-                      <div className="font-bold text-cyan-200">
-                        Chưa có bài mốc nào đã cân Độ mạnh!
+                    <div className="p-3.5 rounded-xl bg-white/[0.03] border border-dashed border-cyan-400/35 text-xs text-zinc-300 space-y-3">
+                      <div>
+                        <div className="font-bold text-cyan-200">
+                          Chưa có bài mốc nào đã cân Độ mạnh — chọn nhanh ngay tại đây cho bài này:
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          Chọn theo Mood chung hoặc Tag bên dưới để đặt mốc đầu tiên (sau đó các bài sau sẽ tự động tìm biên).
+                        </div>
                       </div>
-                      <div className="text-[11px] text-zinc-400">
-                        Hãy cân nhanh 1 bài ở mục <span className="text-white font-bold">Độ Mạnh + Spectrum</span> hoặc bấm <span className="text-white font-bold">✓ Hợp lý</span> ở thanh Đang phát để tạo bài mốc đầu tiên.
+
+                      {/* 1) Pick by General Mood */}
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                          Chọn theo Mood chung:
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+                          {[
+                            { label: '🔥 Cao trào', energy: 82, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
+                            { label: '🎵 Nhịp vừa', energy: 58, cls: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200' },
+                            { label: '🌙 Chill / Trầm', energy: 28, cls: 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200' },
+                            {
+                              label: `✓ Tự động (${target.effectiveEnergy})`,
+                              energy: target.effectiveEnergy,
+                              cls: 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200',
+                            },
+                          ].map((opt) => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => {
+                                setTrackEnergy(target.track, opt.energy);
+                                setSurveyCount((c) => c + 1);
+                                setSurveyIntensityDone(true);
+                                setSurveyNotice(`Đã đặt mốc Mood đầu tiên (${opt.energy}/100)!`);
+                                if (surveyQualityDone || maxQSteps === 0) {
+                                  pickWeightedSurveyIndices();
+                                }
+                              }}
+                              className={`py-2 px-2 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* 2) Rate by Mood Tag */}
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                          Hoặc đánh giá nhanh theo Tag (tự gán Tag + Mood):
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            { tag: 'hard rock', energy: 86 },
+                            { tag: 'edm', energy: 82 },
+                            { tag: 'anime', energy: 74 },
+                            { tag: 'pop', energy: 60 },
+                            { tag: 'indie', energy: 44 },
+                            { tag: 'chill', energy: 26 },
+                          ].map((preset) => (
+                            <button
+                              key={preset.tag}
+                              type="button"
+                              onClick={() => {
+                                const curTags = target.meta?.customTags ?? [];
+                                saveTrackUserMeta(target.track, {
+                                  customTags: curTags.includes(preset.tag)
+                                    ? curTags
+                                    : [...curTags, preset.tag],
+                                  manualEnergy: preset.energy,
+                                  manualMood:
+                                    preset.energy >= 68
+                                      ? 'peak'
+                                      : preset.energy >= 42
+                                        ? 'mid'
+                                        : 'chill',
+                                });
+                                setSurveyCount((c) => c + 1);
+                                setSurveyIntensityDone(true);
+                                setSurveyNotice(
+                                  `Đã gán tag "${preset.tag}" & Mood ${preset.energy}/100!`
+                                );
+                                if (surveyQualityDone || maxQSteps === 0) {
+                                  pickWeightedSurveyIndices();
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-full bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/35 text-[10px] font-bold text-purple-200 cursor-pointer"
+                            >
+                              + {preset.tag} (E:{preset.energy})
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   ) : surveyIntensityDone ? (
