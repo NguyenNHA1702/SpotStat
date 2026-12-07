@@ -183,6 +183,7 @@ export function App() {
   const [nowTagInput, setNowTagInput] = useState('');
   const [sidebarDuelPair, setSidebarDuelPair] = useState<[number, number]>([0, 1]);
   const [sidebarDuelCount, setSidebarDuelCount] = useState(0);
+  const [trackRenderLimit, setTrackRenderLimit] = useState(100);
 
   useEffect(() => {
     const cur = playback?.item ?? selectedTrack ?? null;
@@ -2806,7 +2807,7 @@ export function App() {
                         key={`${view}-${timeRange}-${selectedTopYear}-${trackRankMetric}`}
                         className="divide-y divide-white/[0.03]"
                       >
-                        {displayedTracks.map(({ track, stat }, rowIdx) => {
+                        {displayedTracks.slice(0, trackRenderLimit).map(({ track, stat }, rowIdx) => {
                           const isPlayingThis = playback?.item?.id === track.id;
                           const checked = selectedUris.has(track.uri);
                           const canEditPlaylist =
@@ -2956,6 +2957,8 @@ export function App() {
                                     <img
                                       src={track.album.images[0].url}
                                       alt={track.name}
+                                      loading="lazy"
+                                      decoding="async"
                                       className="w-9 h-9 rounded object-cover shrink-0"
                                     />
                                   )}
@@ -3080,6 +3083,30 @@ export function App() {
                         })}
                       </tbody>
                     </table>
+                    {displayedTracks.length > trackRenderLimit && (
+                      <div className="px-4 py-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                        <span>
+                          Đang hiển thị {Math.min(trackRenderLimit, displayedTracks.length)} /{' '}
+                          {displayedTracks.length} bài (giới hạn DOM để cuộn mượt)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setTrackRenderLimit((l) => l + 150)}
+                            className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer"
+                          >
+                            + Xem thêm 150 bài
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTrackRenderLimit(displayedTracks.length)}
+                            className="px-3 py-1 rounded-full bg-[var(--accent-primary)]/20 hover:bg-[var(--accent-primary)]/35 text-[var(--accent-primary)] font-semibold cursor-pointer"
+                          >
+                            Hiện tất cả ({displayedTracks.length})
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 

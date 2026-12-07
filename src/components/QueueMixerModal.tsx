@@ -129,6 +129,7 @@ export function QueueMixerModal({
   const lastPlayingRef = useRef<SpotifyTrackItem | null>(null);
   const [duelPair, setDuelPair] = useState<[number, number]>([0, 1]);
   const [duelCount, setDuelCount] = useState(0);
+  const [previewLimit, setPreviewLimit] = useState(80);
 
   useEffect(() => {
     if (
@@ -2248,7 +2249,8 @@ export function QueueMixerModal({
                       )}
                     </div>
                   ) : (
-                    mixStats.perTrack.map(({ track, skip, mood }, idx) => {
+                    <>
+                    {mixStats.perTrack.slice(0, previewLimit).map(({ track, skip, mood }, idx) => {
                       const isRowHovered = hoveredCurveIdx === idx;
                       const trackMetaKey = getTrackMetaKey(track);
                       const isEditingMood = editingMoodUri === trackMetaKey;
@@ -2277,6 +2279,8 @@ export function QueueMixerModal({
                             <img
                               src={track.album.images[0].url}
                               alt={track.name}
+                              loading="lazy"
+                              decoding="async"
                               className="w-8 h-8 rounded object-cover shrink-0"
                             />
                           )}
@@ -2491,7 +2495,32 @@ export function QueueMixerModal({
                           )}
                         </div>
                       );
-                    })
+                    })}
+                    {mixStats.perTrack.length > previewLimit && (
+                      <div className="px-3 py-2.5 flex items-center justify-between gap-2 text-[11px] text-zinc-400 bg-black/30">
+                        <span>
+                          Đang hiển thị {Math.min(previewLimit, mixStats.perTrack.length)} /{' '}
+                          {mixStats.perTrack.length} bài trong Mix (tránh lag UI)
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewLimit((l) => l + 120)}
+                            className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer"
+                          >
+                            +120 bài
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewLimit(mixStats.perTrack.length)}
+                            className="px-2.5 py-1 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-primary)] font-semibold cursor-pointer"
+                          >
+                            Hiện hết
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    </>
                   )}
                 </div>
               </div>

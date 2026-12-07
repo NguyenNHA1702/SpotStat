@@ -190,6 +190,7 @@ export function TierListView({
   const [sourcePool, setSourcePool] = useState<'all' | 'top' | 'liked'>('all');
   const [filterMode, setFilterMode] = useState<'all' | 'calibrated'>('all');
   const [selectedUri, setSelectedUri] = useState<string | null>(null);
+  const [tierChipLimit, setTierChipLimit] = useState<Record<string, number>>({});
 
   // Drag-and-drop state
   const [draggedUri, setDraggedUri] = useState<string | null>(null);
@@ -974,7 +975,7 @@ export function TierListView({
                       </div>
                     ) : (
                       <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
-                        {rows.map((item) => {
+                        {rows.slice(0, tierChipLimit[cfg.tier] ?? 36).map((item) => {
                           const isSel = selectedUri === item.track.uri;
                           return (
                             <div
@@ -1004,7 +1005,9 @@ export function TierListView({
                                     ev.stopPropagation();
                                     onPlayTrack(item.track.uri);
                                   }}
-                                  className="w-7 h-7 rounded-md object-cover shrink-0 cursor-pointer"
+                                  loading="lazy"
+                              decoding="async"
+                              className="w-7 h-7 rounded-md object-cover shrink-0 cursor-pointer"
                                   title="Click ảnh để phát bài"
                                 />
                               )}
@@ -1053,6 +1056,20 @@ export function TierListView({
                             </div>
                           );
                         })}
+                        {rows.length > (tierChipLimit[cfg.tier] ?? 36) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTierChipLimit((prev) => ({
+                                ...prev,
+                                [cfg.tier]: (prev[cfg.tier] ?? 36) + 60,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-[10px] font-bold text-amber-300 cursor-pointer"
+                          >
+                            + Xem thêm ({rows.length - (tierChipLimit[cfg.tier] ?? 36)} bài)
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
