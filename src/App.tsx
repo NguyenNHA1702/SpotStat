@@ -1666,8 +1666,8 @@ export function App() {
       gradient: 'from-[#9d174d] via-[#1e1b4b]/80 to-[var(--bg-surface)]',
     },
     tierlist: {
-      title: 'Music Tier List & So sánh',
-      subtitle: 'Xếp hạng S / A / B / C / D, chấm sao & đối đầu 2 bài để cân chỉnh hay hơn hay mạnh/nhẹ hơn',
+      title: 'Intensity Tier List & Spectrum',
+      subtitle: 'Phân tầng độ mạnh S / A / B / C / D kèm dải Spectrum trong từng bậc & so sánh độ mạnh 2 bài',
       gradient: 'from-[#b45309] via-[#311042]/80 to-[var(--bg-surface)]',
     },
     story: {
