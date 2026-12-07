@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -275,6 +275,34 @@ export function TierListView({
     }
     return map;
   }, [enrichedPool]);
+
+  // Initialize Song Survey URIs once so changing playingTrack never shifts active target/anchors
+  useEffect(() => {
+    if (enrichedPool.length < 3) return;
+    if (
+      surveyTargetUri &&
+      trackByUri.has(surveyTargetUri) &&
+      surveyRefQualityUri &&
+      trackByUri.has(surveyRefQualityUri) &&
+      surveyRefIntensityUri &&
+      trackByUri.has(surveyRefIntensityUri)
+    ) {
+      return;
+    }
+    const candidates = enrichedPool.filter(
+      (x) => !playingTrack?.uri || x.track.uri !== playingTrack.uri || enrichedPool.length <= 4
+    );
+    const uncal = candidates.filter((x) => !x.isCalibrated || !x.meta?.tier);
+    const pool = uncal.length > 0 ? uncal : candidates;
+    const t = pool[Math.floor(Math.random() * pool.length)] ?? enrichedPool[0];
+    const others = enrichedPool.filter((x) => x.track.uri !== t.track.uri);
+    const q = others[Math.floor(Math.random() * others.length)] ?? enrichedPool[1];
+    const others2 = others.filter((x) => x.track.uri !== q.track.uri);
+    const i = others2[Math.floor(Math.random() * others2.length)] ?? enrichedPool[2];
+    if (!surveyTargetUri || !trackByUri.has(surveyTargetUri)) setSurveyTargetUri(t.track.uri);
+    if (!surveyRefQualityUri || !trackByUri.has(surveyRefQualityUri)) setSurveyRefQualityUri(q.track.uri);
+    if (!surveyRefIntensityUri || !trackByUri.has(surveyRefIntensityUri)) setSurveyRefIntensityUri(i.track.uri);
+  }, [enrichedPool, trackByUri, surveyTargetUri, surveyRefQualityUri, surveyRefIntensityUri, playingTrack?.uri]);
 
   // Quality Tier Maps (S..D by personal preference meta.tier)
   const qualityTierMap = useMemo(() => {
@@ -1448,12 +1476,12 @@ export function TierListView({
           };
 
           const advanceSurveyAnchor = (which: 'quality' | 'intensity') => {
-            const nextQ = which === 'quality' ? Math.min(10, surveyQualityStep + 1) : surveyQualityStep;
-            const nextI = which === 'intensity' ? Math.min(10, surveyIntensityStep + 1) : surveyIntensityStep;
+            const nextQ = which === 'quality' ? Math.min(5, surveyQualityStep + 1) : surveyQualityStep;
+            const nextI = which === 'intensity' ? Math.min(5, surveyIntensityStep + 1) : surveyIntensityStep;
             setSurveyQualityStep(nextQ);
             setSurveyIntensityStep(nextI);
-            if (nextQ >= 10 && nextI >= 10) {
-              setSurveyNotice('Đã xong 10 Tier + 10 Mood → Chuyển sang bài mới!');
+            if (nextQ >= 5 && nextI >= 5) {
+              setSurveyNotice('Đã xong 5 Tier + 5 Mood → Chuyển sang bài mới!');
               pickWeightedSurveyIndices();
               return;
             }
@@ -1530,14 +1558,14 @@ export function TierListView({
                     <ClipboardList className="w-4 h-4 text-cyan-300" />
                     Song Survey • Khảo sát Ngẫu nhiên ({surveyCount} câu)
                     <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[11px] font-mono">
-                      Tier {surveyQualityStep}/10
+                      Tier {surveyQualityStep}/5
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-cyan-400/20 border border-cyan-300/35 text-cyan-200 text-[11px] font-mono">
-                      Mood {surveyIntensityStep}/10
+                      Mood {surveyIntensityStep}/5
                     </span>
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    10 bài mốc bên Tier + 10 bài mốc bên Mood (tự chuyển bài mới khi xong cả hai). Ưu tiên 80% bài chưa cân / 20% bài đã xếp.
+                    5 bài mốc bên Tier + 5 bài mốc bên Mood (tự chuyển bài mới khi xong cả hai). Ưu tiên 80% bài chưa cân / 20% bài đã xếp.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1546,6 +1574,17 @@ export function TierListView({
                       {surveyNotice}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSurveyNotice('Đã Skip sang bài khác');
+                      pickWeightedSurveyIndices();
+                    }}
+                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 text-xs font-semibold cursor-pointer"
+                    title="Bỏ qua bài này và lấy bài ngẫu nhiên khác"
+                  >
+                    Skip bài này
+                  </button>
                   <button
                     type="button"
                     onClick={pickWeightedSurveyIndices}
@@ -1615,7 +1654,7 @@ export function TierListView({
                 <div className="p-4 rounded-2xl bg-black/35 border border-amber-400/25 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black uppercase tracking-wider text-amber-300">
-                      1. Có HAY HƠN bài này không? ({surveyQualityStep}/10)
+                      1. Có HAY HƠN bài này không? ({surveyQualityStep}/5)
                     </span>
                     <button
                       type="button"
@@ -1624,9 +1663,9 @@ export function TierListView({
                           pickRandomRefUri('quality', new Set([targetUri, cur]))
                         )
                       }
-                      className="text-[10px] text-zinc-400 hover:text-white underline cursor-pointer"
+                      className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 font-semibold cursor-pointer"
                     >
-                      Đổi bài mốc
+                      Skip mốc →
                     </button>
                   </div>
 
@@ -1692,7 +1731,7 @@ export function TierListView({
                 <div className="p-4 rounded-2xl bg-black/35 border border-cyan-400/25 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
-                      2. Độ Mạnh / Cháy so với bài này? ({surveyIntensityStep}/10)
+                      2. Độ Mạnh / Cháy so với bài này? ({surveyIntensityStep}/5)
                     </span>
                     <button
                       type="button"
@@ -1701,9 +1740,9 @@ export function TierListView({
                           pickRandomRefUri('intensity', new Set([targetUri, cur]))
                         )
                       }
-                      className="text-[10px] text-zinc-400 hover:text-white underline cursor-pointer"
+                      className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 font-semibold cursor-pointer"
                     >
-                      Đổi bài mốc
+                      Skip mốc →
                     </button>
                   </div>
 
