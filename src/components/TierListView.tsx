@@ -213,6 +213,9 @@ export function TierListView({
   const [surveyIntensityStep, setSurveyIntensityStep] = useState(0);
   const [surveyNotice, setSurveyNotice] = useState<string | null>(null);
   const [surveyGenreInput, setSurveyGenreInput] = useState('');
+  const surveySeenTargetsRef = useRef<Set<string>>(new Set());
+  const surveySeenQualityRefsRef = useRef<Set<string>>(new Set());
+  const surveySeenIntensityRefsRef = useRef<Set<string>>(new Set());
 
   // Drag-and-drop state
   const [draggedUri, setDraggedUri] = useState<string | null>(null);
@@ -1438,22 +1441,45 @@ export function TierListView({
             which: 'quality' | 'intensity',
             excludeUris: Set<string>
           ): string => {
-            const preferred = surveyPool.filter((x) => {
-              if (excludeUris.has(x.track.uri)) return false;
-              return which === 'quality' ? Boolean(x.meta?.tier) : x.isCalibrated;
-            });
-            if (preferred.length > 0 && Math.random() < 0.7) {
-              return pickFrom(preferred).track.uri;
+            const seenRef =
+              which === 'quality' ? surveySeenQualityRefsRef.current : surveySeenIntensityRefsRef.current;
+            let available = surveyPool.filter(
+              (x) => !excludeUris.has(x.track.uri) && !seenRef.has(x.track.uri)
+            );
+            if (available.length === 0) {
+              seenRef.clear();
+              available = surveyPool.filter((x) => !excludeUris.has(x.track.uri));
             }
-            const fallback = surveyPool.filter((x) => !excludeUris.has(x.track.uri));
-            return (fallback.length > 0 ? pickFrom(fallback) : surveyPool[0]).track.uri;
+            const preferred = available.filter((x) =>
+              which === 'quality' ? Boolean(x.meta?.tier) : x.isCalibrated
+            );
+            let picked: (typeof enrichedPool)[number];
+            if (preferred.length >= 4 && Math.random() < 0.6) {
+              picked = pickFrom(preferred);
+            } else {
+              picked = available.length > 0 ? pickFrom(available) : surveyPool[0];
+            }
+            seenRef.add(picked.track.uri);
+            return picked.track.uri;
           };
 
           const pickWeightedSurveyIndices = () => {
             if (surveyPool.length < 3) return;
-            const candidates = surveyPool.filter(
-              (x) => !playingTrack?.uri || x.track.uri !== playingTrack.uri || surveyPool.length <= 4
+            if (targetUri) surveySeenTargetsRef.current.add(targetUri);
+
+            let candidates = surveyPool.filter(
+              (x) =>
+                !surveySeenTargetsRef.current.has(x.track.uri) &&
+                (!playingTrack?.uri || x.track.uri !== playingTrack.uri || surveyPool.length <= 4)
             );
+            if (candidates.length === 0) {
+              surveySeenTargetsRef.current.clear();
+              candidates = surveyPool.filter(
+                (x) =>
+                  x.track.uri !== targetUri &&
+                  (!playingTrack?.uri || x.track.uri !== playingTrack.uri || surveyPool.length <= 4)
+              );
+            }
             const uncalibrated = candidates.filter((x) => !x.isCalibrated || !x.meta?.tier);
             const calibrated = candidates.filter((x) => x.isCalibrated && Boolean(x.meta?.tier));
 
@@ -1465,6 +1491,10 @@ export function TierListView({
             } else {
               chosen = pickFrom(candidates);
             }
+
+            surveySeenTargetsRef.current.add(chosen.track.uri);
+            surveySeenQualityRefsRef.current.clear();
+            surveySeenIntensityRefsRef.current.clear();
 
             const rQ = pickRandomRefUri('quality', new Set([chosen.track.uri]));
             const rI = pickRandomRefUri('intensity', new Set([chosen.track.uri, rQ]));
