@@ -204,10 +204,10 @@ export function TierListView({
   const [anchorHighUri, setAnchorHighUri] = useState<string>('');
   const [anchorSameUri, setAnchorSameUri] = useState<string>('');
 
-  // Song Survey states (separate 10/10 counters for Tier & Mood)
-  const [surveyTargetIdx, setSurveyTargetIdx] = useState(0);
-  const [surveyRefQualityIdx, setSurveyRefQualityIdx] = useState(1);
-  const [surveyRefIntensityIdx, setSurveyRefIntensityIdx] = useState(2);
+  // Song Survey states (URI-based so changing playing track never shifts anchors!)
+  const [surveyTargetUri, setSurveyTargetUri] = useState<string>('');
+  const [surveyRefQualityUri, setSurveyRefQualityUri] = useState<string>('');
+  const [surveyRefIntensityUri, setSurveyRefIntensityUri] = useState<string>('');
   const [surveyCount, setSurveyCount] = useState(0);
   const [surveyQualityStep, setSurveyQualityStep] = useState(0);
   const [surveyIntensityStep, setSurveyIntensityStep] = useState(0);
@@ -226,7 +226,7 @@ export function TierListView({
   const userMetaMap = useTrackUserMetaMap();
   const audioCache = useAudioAnalysisCache();
 
-  // Deduplicated pool of candidate tracks
+  // Deduplicated pool of candidate tracks (stable order; append playingTrack at end if missing)
   const poolTracks = useMemo(() => {
     const raw =
       sourcePool === 'top'
@@ -236,15 +236,15 @@ export function TierListView({
           : [...topTracks, ...likedTracks];
     const seen = new Set<string>();
     const list: SpotifyTrackItem[] = [];
-    if (playingTrack?.uri && !seen.has(playingTrack.uri)) {
-      seen.add(playingTrack.uri);
-      list.push(playingTrack);
-    }
     for (const tr of raw) {
       if (tr?.uri && !seen.has(tr.uri)) {
         seen.add(tr.uri);
         list.push(tr);
       }
+    }
+    if (playingTrack?.uri && !seen.has(playingTrack.uri)) {
+      seen.add(playingTrack.uri);
+      list.push(playingTrack);
     }
     return list;
   }, [sourcePool, topTracks, likedTracks, playingTrack]);
@@ -1372,84 +1372,79 @@ export function TierListView({
           </div>
         </div>
       ) : (
-        /* TAB 3: SONG SURVEY (WEIGHTED RANDOM + RICH STATS CONTEXT) */
+        /* TAB 3: SONG SURVEY (URI-STABLE WEIGHTED RANDOM + RICH STATS CONTEXT) */
         (() => {
-          const surveyPool = enrichedPool.filter(
-            (x) => !playingTrack?.uri || x.track.uri !== playingTrack.uri || enrichedPool.length <= 4
-          );
-          const cap = Math.max(1, surveyPool.length);
-          const target = surveyPool[surveyTargetIdx % cap];
-          const refQuality = surveyPool[surveyRefQualityIdx % cap];
-          const refIntensity = surveyPool[surveyRefIntensityIdx % cap];
+          const surveyPool = enrichedPool;
+          const pickFrom = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
+
+          // Resolve target & anchors stably by URI so changing Spotify playback NEVER resets them
+          const resolvedTarget =
+            (surveyTargetUri ? trackByUri.get(surveyTargetUri) : undefined) ??
+            surveyPool.find((x) => x.track.uri !== playingTrack?.uri) ??
+            surveyPool[0];
+          const targetUri = resolvedTarget?.track.uri ?? '';
+
+          const resolvedRefQuality =
+            (surveyRefQualityUri && surveyRefQualityUri !== targetUri
+              ? trackByUri.get(surveyRefQualityUri)
+              : undefined) ??
+            surveyPool.find((x) => x.track.uri !== targetUri) ??
+            surveyPool[1];
+
+          const resolvedRefIntensity =
+            (surveyRefIntensityUri &&
+            surveyRefIntensityUri !== targetUri &&
+            surveyRefIntensityUri !== resolvedRefQuality?.track.uri
+              ? trackByUri.get(surveyRefIntensityUri)
+              : undefined) ??
+            surveyPool.find(
+              (x) => x.track.uri !== targetUri && x.track.uri !== resolvedRefQuality?.track.uri
+            ) ??
+            surveyPool[2];
+
+          const target = resolvedTarget;
+          const refQuality = resolvedRefQuality;
+          const refIntensity = resolvedRefIntensity;
+
+          const pickRandomRefUri = (
+            which: 'quality' | 'intensity',
+            excludeUris: Set<string>
+          ): string => {
+            const preferred = surveyPool.filter((x) => {
+              if (excludeUris.has(x.track.uri)) return false;
+              return which === 'quality' ? Boolean(x.meta?.tier) : x.isCalibrated;
+            });
+            if (preferred.length > 0 && Math.random() < 0.7) {
+              return pickFrom(preferred).track.uri;
+            }
+            const fallback = surveyPool.filter((x) => !excludeUris.has(x.track.uri));
+            return (fallback.length > 0 ? pickFrom(fallback) : surveyPool[0]).track.uri;
+          };
 
           const pickWeightedSurveyIndices = () => {
             if (surveyPool.length < 3) return;
-            const uncalibratedIdxs: number[] = [];
-            const calibratedIdxs: number[] = [];
-            surveyPool.forEach((item, idx) => {
-              if (!item.isCalibrated || !item.meta?.tier) {
-                uncalibratedIdxs.push(idx);
-              } else {
-                calibratedIdxs.push(idx);
-              }
-            });
+            const candidates = surveyPool.filter(
+              (x) => !playingTrack?.uri || x.track.uri !== playingTrack.uri || surveyPool.length <= 4
+            );
+            const uncalibrated = candidates.filter((x) => !x.isCalibrated || !x.meta?.tier);
+            const calibrated = candidates.filter((x) => x.isCalibrated && Boolean(x.meta?.tier));
 
-            // 80% bias toward uncalibrated/unranked tracks, 20% chance for already-rated tracks (in case user got tired of them and wants to lower tier)
-            const pickFrom = (arr: number[]) => arr[Math.floor(Math.random() * arr.length)];
-            let tIdx = 0;
-            const roll = Math.random();
-            if (uncalibratedIdxs.length > 0 && (roll < 0.8 || calibratedIdxs.length === 0)) {
-              tIdx = pickFrom(uncalibratedIdxs);
-            } else if (calibratedIdxs.length > 0) {
-              tIdx = pickFrom(calibratedIdxs);
+            let chosen: (typeof enrichedPool)[number];
+            if (uncalibrated.length > 0 && (Math.random() < 0.8 || calibrated.length === 0)) {
+              chosen = pickFrom(uncalibrated);
+            } else if (calibrated.length > 0) {
+              chosen = pickFrom(calibrated);
             } else {
-              tIdx = Math.floor(Math.random() * cap);
+              chosen = pickFrom(candidates);
             }
 
-            // Prefer calibrated/ranked anchors for reference tracks when available
-            const rankedAnchors = surveyPool
-              .map((x, i) => ({ x, i }))
-              .filter(({ x, i }) => i !== tIdx && Boolean(x.meta?.tier))
-              .map(({ i }) => i);
-            const energyAnchors = surveyPool
-              .map((x, i) => ({ x, i }))
-              .filter(({ x, i }) => i !== tIdx && x.isCalibrated)
-              .map(({ i }) => i);
-
-            const rQ =
-              rankedAnchors.length > 0
-                ? pickFrom(rankedAnchors)
-                : (tIdx + 1 + Math.floor(Math.random() * Math.max(1, cap - 2))) % cap;
-            let rI =
-              energyAnchors.length > 0
-                ? pickFrom(energyAnchors)
-                : (tIdx + 2 + Math.floor(Math.random() * Math.max(1, cap - 2))) % cap;
-            if (rI === tIdx || rI === rQ) {
-              rI = (rQ + 1 === tIdx ? rQ + 2 : rQ + 1) % cap;
-            }
-            setSurveyTargetIdx(tIdx);
-            setSurveyRefQualityIdx(rQ);
-            setSurveyRefIntensityIdx(rI);
+            const rQ = pickRandomRefUri('quality', new Set([chosen.track.uri]));
+            const rI = pickRandomRefUri('intensity', new Set([chosen.track.uri, rQ]));
+            setSurveyTargetUri(chosen.track.uri);
+            setSurveyRefQualityUri(rQ);
+            setSurveyRefIntensityUri(rI);
             setSurveyQualityStep(0);
             setSurveyIntensityStep(0);
-          };
-
-          const pickRandomRefIdx = (which: 'quality' | 'intensity', currentRefIdx: number) => {
-            if (cap <= 2) return (currentRefIdx + 1) % cap;
-            const preferred = surveyPool
-              .map((x, i) => ({ x, i }))
-              .filter(({ x, i }) => {
-                if (i === surveyTargetIdx % cap || i === currentRefIdx) return false;
-                return which === 'quality' ? Boolean(x.meta?.tier) : x.isCalibrated;
-              })
-              .map(({ i }) => i);
-            if (preferred.length > 1 && Math.random() < 0.7) {
-              return preferred[Math.floor(Math.random() * preferred.length)];
-            }
-            const fallback = surveyPool
-              .map((_, i) => i)
-              .filter((i) => i !== surveyTargetIdx % cap && i !== currentRefIdx);
-            return fallback[Math.floor(Math.random() * fallback.length)] ?? (currentRefIdx + 1) % cap;
           };
 
           const advanceSurveyAnchor = (which: 'quality' | 'intensity') => {
@@ -1463,9 +1458,13 @@ export function TierListView({
               return;
             }
             if (which === 'quality') {
-              setSurveyRefQualityIdx((i) => pickRandomRefIdx('quality', i));
+              setSurveyRefQualityUri((cur) =>
+                pickRandomRefUri('quality', new Set([targetUri, cur]))
+              );
             } else {
-              setSurveyRefIntensityIdx((i) => pickRandomRefIdx('intensity', i));
+              setSurveyRefIntensityUri((cur) =>
+                pickRandomRefUri('intensity', new Set([targetUri, cur]))
+              );
             }
           };
 
@@ -1621,7 +1620,9 @@ export function TierListView({
                     <button
                       type="button"
                       onClick={() =>
-                        setSurveyRefQualityIdx((i) => pickRandomRefIdx('quality', i))
+                        setSurveyRefQualityUri((cur) =>
+                          pickRandomRefUri('quality', new Set([targetUri, cur]))
+                        )
                       }
                       className="text-[10px] text-zinc-400 hover:text-white underline cursor-pointer"
                     >
@@ -1696,7 +1697,9 @@ export function TierListView({
                     <button
                       type="button"
                       onClick={() =>
-                        setSurveyRefIntensityIdx((i) => pickRandomRefIdx('intensity', i))
+                        setSurveyRefIntensityUri((cur) =>
+                          pickRandomRefUri('intensity', new Set([targetUri, cur]))
+                        )
                       }
                       className="text-[10px] text-zinc-400 hover:text-white underline cursor-pointer"
                     >
@@ -1867,9 +1870,28 @@ export function TierListView({
                 return (
                   <div className="p-3.5 rounded-2xl bg-black/30 border border-purple-400/25 space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-purple-300 font-bold">
-                        4. Sửa Thể loại Nghệ sĩ (ảnh hưởng cả Bar Chart Race):
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-purple-300 font-bold">
+                          4. Sửa Thể loại Nghệ sĩ (ảnh hưởng cả Bar Chart Race):
+                        </span>
+                        {target.isCalibrated && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              saveTrackUserMeta(target.track, {
+                                manualEnergy: null,
+                                manualMood: null,
+                              });
+                              setSurveyNotice('Đã mở khóa để công thức tự tính lại Mood theo Tag!');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-[10px] text-cyan-200 font-semibold cursor-pointer"
+                            title="Bài này đang khóa Mood đã cân tay; bấm để công thức tự tính lại dựa theo Thể loại/Tag mới"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            Tính lại Mood theo Tag mới
+                          </button>
+                        )}
+                      </div>
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
