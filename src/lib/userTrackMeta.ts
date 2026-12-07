@@ -92,6 +92,45 @@ export function saveTrackUserMeta(
   return all;
 }
 
+export function resetTrackUserMeta(options: {
+  tier?: boolean;
+  tags?: boolean;
+  mood?: boolean;
+}): Record<string, TrackUserMeta> {
+  const all = loadAllTrackUserMeta();
+  const next: Record<string, TrackUserMeta> = {};
+
+  for (const [key, entry] of Object.entries(all)) {
+    const updated: TrackUserMeta = {
+      customTags: options.tags ? [] : entry.customTags ?? [],
+      manualMood: options.mood ? null : entry.manualMood ?? null,
+      manualEnergy: options.mood ? null : entry.manualEnergy ?? null,
+      tier: options.tier ? null : entry.tier ?? null,
+      stars: options.tier ? null : entry.stars ?? null,
+      ratingScore: options.tier ? null : entry.ratingScore ?? null,
+      updatedAt: Date.now(),
+    };
+    const isEmpty =
+      updated.customTags.length === 0 &&
+      !updated.manualMood &&
+      updated.manualEnergy === null &&
+      !updated.tier &&
+      !updated.stars &&
+      updated.ratingScore === null;
+    if (!isEmpty) {
+      next[key] = updated;
+    }
+  }
+
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  window.dispatchEvent(new CustomEvent(EVENT_NAME));
+  return next;
+}
+
 export function scoreToTier(score: number): TrackTier {
   if (score >= 1080) return 'S';
   if (score >= 1030) return 'A';

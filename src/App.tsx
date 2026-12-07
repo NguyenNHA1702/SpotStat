@@ -1743,7 +1743,7 @@ export function App() {
     { id: 'story', label: 'Recap Story', sub: 'Wrapped + Explosion', icon: Sparkles, color: 'from-fuchsia-500 to-purple-600' },
     { id: 'race', label: 'Bar Chart Race', sub: 'Timeline theo tháng', icon: Trophy, color: 'from-amber-400 to-orange-600' },
     { id: 'data', label: 'Screen Time', sub: 'Giờ, % & Lịch sử năm', icon: Database, color: 'from-emerald-400 to-cyan-600' },
-    { id: 'themes', label: 'Themes & CSS', sub: 'Tùy biến giao diện', icon: Palette, color: 'from-violet-500 to-pink-500' },
+    { id: 'themes', label: 'Cài đặt & CSS', sub: 'Themes, Reset dữ liệu', icon: Palette, color: 'from-violet-500 to-pink-500' },
   ];
 
   return (
@@ -3728,7 +3728,11 @@ export function App() {
             )}
 
             {view === 'themes' && (
-              <ThemeSettingsPanel theme={theme} onChangeTheme={(next) => setTheme(next)} />
+              <ThemeSettingsPanel
+                theme={theme}
+                onChangeTheme={(next) => setTheme(next)}
+                onGenresReset={() => setArtistGenresMap(loadCachedArtistGenres())}
+              />
             )}
           </motion.div>
 

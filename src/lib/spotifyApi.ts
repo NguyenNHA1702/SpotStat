@@ -612,6 +612,14 @@ export function saveArtistGenresOverride(artistKeys: string[], genres: string[])
   }
 }
 
+export function resetArtistGenreOverrides(): void {
+  try {
+    localStorage.removeItem(GENRE_OVERRIDE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadCachedArtistGenres(): Record<string, string[]> {
   try {
     const raw = localStorage.getItem(GENRE_CACHE_KEY);
