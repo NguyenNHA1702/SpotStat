@@ -2,11 +2,14 @@ import { useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Flame,
   GripVertical,
   Minus,
   Play,
   Plus,
+  RotateCcw,
+  Scale,
   Search,
   Star,
   Trophy,
@@ -17,6 +20,8 @@ import type { SpotifyTrackItem } from '../types/recap';
 import { estimateTrackMood, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
 import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
 import {
+  applyPairwisePreference,
+  applyRelativeEnergyComparison,
   getTrackUserMeta,
   saveTrackUserMeta,
   useTrackUserMetaMap,
@@ -185,12 +190,24 @@ export function TierListView({
   onPlayTrack,
   onPlayTrackList,
 }: TierListViewProps) {
-  const [subTab, setSubTab] = useState<'quality' | 'intensity'>('quality');
+  const [subTab, setSubTab] = useState<'quality' | 'intensity' | 'survey'>('quality');
   const [search, setSearch] = useState('');
   const [sourcePool, setSourcePool] = useState<'all' | 'top' | 'liked'>('all');
   const [filterMode, setFilterMode] = useState<'all' | 'calibrated'>('all');
   const [selectedUri, setSelectedUri] = useState<string | null>(null);
   const [tierChipLimit, setTierChipLimit] = useState<Record<string, number>>({});
+
+  // Relative Anchor Placement states (no raw numbers needed)
+  const [anchorLowUri, setAnchorLowUri] = useState<string>('');
+  const [anchorHighUri, setAnchorHighUri] = useState<string>('');
+  const [anchorSameUri, setAnchorSameUri] = useState<string>('');
+
+  // Song Survey states
+  const [surveyTargetIdx, setSurveyTargetIdx] = useState(0);
+  const [surveyRefQualityIdx, setSurveyRefQualityIdx] = useState(1);
+  const [surveyRefIntensityIdx, setSurveyRefIntensityIdx] = useState(2);
+  const [surveyCount, setSurveyCount] = useState(0);
+  const [surveyNotice, setSurveyNotice] = useState<string | null>(null);
 
   // Drag-and-drop state
   const [draggedUri, setDraggedUri] = useState<string | null>(null);
@@ -425,6 +442,18 @@ export function TierListView({
           >
             <Flame className="w-3.5 h-3.5" />
             Độ Mạnh + Spectrum ({calibratedCount} đã cân)
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('survey')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-bold cursor-pointer ${
+              subTab === 'survey'
+                ? 'bg-cyan-400 text-black'
+                : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            Song Survey ({surveyCount})
           </button>
         </div>
 
@@ -763,8 +792,8 @@ export function TierListView({
             </div>
           </div>
         </div>
-      ) : (
-        /* TAB 2: INTENSITY TIERS S..D WITH DRAGGABLE SPECTRUM */
+      ) : subTab === 'intensity' ? (
+        /* TAB 2: INTENSITY TIERS S..D WITH DRAGGABLE SPECTRUM + RELATIVE ANCHORS */
         <div className="space-y-3">
           {playingTrack && (() => {
             const pItem = trackByUri.get(playingTrack.uri);
@@ -928,6 +957,140 @@ export function TierListView({
               </div>
             </div>
           )}
+
+          {/* Relative Anchor Placement ("Mạnh hơn bài A, Nhẹ hơn bài B, Ngang bài C") */}
+          {(() => {
+            const activeTarget = selectedItem ?? (playingTrack ? trackByUri.get(playingTrack.uri) ?? null : null);
+            if (!activeTarget) return null;
+            const refOptions = enrichedPool
+              .filter((x) => x.track.uri !== activeTarget.track.uri)
+              .slice(0, 80);
+            const lowRef = anchorLowUri ? trackByUri.get(anchorLowUri) : null;
+            const highRef = anchorHighUri ? trackByUri.get(anchorHighUri) : null;
+
+            return (
+              <div className="p-3 rounded-2xl bg-black/35 border border-white/10 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
+                    <Scale className="w-3.5 h-3.5" />
+                    <span>
+                      Định vị theo bài mẫu cho <span className="text-white">{activeTarget.track.name}</span> (không cần đoán số):
+                    </span>
+                  </div>
+                  {activeTarget.isCalibrated && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        saveTrackUserMeta(activeTarget.track, {
+                          manualEnergy: null,
+                          manualMood: null,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 hover:bg-rose-500/25 text-[10px] text-zinc-300 hover:text-rose-200 cursor-pointer"
+                      title="Xóa điểm đã cân để đưa về tự động"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      Bỏ cân bài này
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
+                  {/* Stronger than X */}
+                  <div className="flex items-center gap-1.5 bg-white/[0.04] rounded-xl px-2.5 py-1.5 border border-white/10">
+                    <span className="text-rose-300 font-bold shrink-0">Mạnh hơn:</span>
+                    <select
+                      value={anchorLowUri}
+                      onChange={(e) => setAnchorLowUri(e.target.value)}
+                      className="flex-1 min-w-0 bg-transparent text-white focus:outline-none truncate"
+                    >
+                      <option value="" className="bg-zinc-900">
+                        Chọn bài nhẹ hơn...
+                      </option>
+                      {refOptions.map((r) => (
+                        <option key={r.track.uri} value={r.track.uri} className="bg-zinc-900">
+                          {r.track.name} ({r.intensityTier} • {r.effectiveEnergy})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Lighter than Y */}
+                  <div className="flex items-center gap-1.5 bg-white/[0.04] rounded-xl px-2.5 py-1.5 border border-white/10">
+                    <span className="text-cyan-300 font-bold shrink-0">Nhẹ hơn:</span>
+                    <select
+                      value={anchorHighUri}
+                      onChange={(e) => setAnchorHighUri(e.target.value)}
+                      className="flex-1 min-w-0 bg-transparent text-white focus:outline-none truncate"
+                    >
+                      <option value="" className="bg-zinc-900">
+                        Chọn bài mạnh hơn...
+                      </option>
+                      {refOptions.map((r) => (
+                        <option key={r.track.uri} value={r.track.uri} className="bg-zinc-900">
+                          {r.track.name} ({r.intensityTier} • {r.effectiveEnergy})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Equal to Z or Apply Bracket */}
+                  <div className="flex items-center gap-1.5">
+                    {lowRef || highRef ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          let targetE = activeTarget.effectiveEnergy;
+                          if (lowRef && highRef) {
+                            targetE = Math.round((lowRef.effectiveEnergy + highRef.effectiveEnergy) / 2);
+                          } else if (lowRef) {
+                            targetE = Math.min(100, lowRef.effectiveEnergy + 6);
+                          } else if (highRef) {
+                            targetE = Math.max(0, highRef.effectiveEnergy - 6);
+                          }
+                          setTrackEnergy(activeTarget.track, targetE);
+                          setSelectedUri(activeTarget.track.uri);
+                        }}
+                        className="flex-1 py-1.5 px-3 rounded-xl bg-amber-400 text-black font-black text-[11px] hover:brightness-110 cursor-pointer"
+                      >
+                        {lowRef && highRef
+                          ? `Đặt giữa ${lowRef.effectiveEnergy}–${highRef.effectiveEnergy}`
+                          : lowRef
+                            ? `Đặt mạnh hơn (${Math.min(100, lowRef.effectiveEnergy + 6)})`
+                            : `Đặt nhẹ hơn (${Math.max(0, (highRef?.effectiveEnergy ?? 50) - 6)})`}
+                      </button>
+                    ) : (
+                      <div className="flex-1 flex items-center gap-1.5 bg-white/[0.04] rounded-xl px-2.5 py-1.5 border border-white/10">
+                        <span className="text-emerald-300 font-bold shrink-0">Ngang bài:</span>
+                        <select
+                          value={anchorSameUri}
+                          onChange={(e) => {
+                            const uri = e.target.value;
+                            setAnchorSameUri(uri);
+                            const ref = trackByUri.get(uri);
+                            if (ref) {
+                              setTrackEnergy(activeTarget.track, ref.effectiveEnergy);
+                              setSelectedUri(activeTarget.track.uri);
+                            }
+                          }}
+                          className="flex-1 min-w-0 bg-transparent text-white focus:outline-none truncate"
+                        >
+                          <option value="" className="bg-zinc-900">
+                            Chọn bài ngang lực...
+                          </option>
+                          {refOptions.map((r) => (
+                            <option key={r.track.uri} value={r.track.uri} className="bg-zinc-900">
+                              {r.track.name} ({r.intensityTier} • {r.effectiveEnergy})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="space-y-3">
             {INTENSITY_TIERS.map((cfg) => {
@@ -1161,6 +1324,22 @@ export function TierListView({
                                 >
                                   <Plus className="w-2.5 h-2.5" />
                                 </button>
+                                {item.isCalibrated && (
+                                  <button
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      saveTrackUserMeta(item.track, {
+                                        manualEnergy: null,
+                                        manualMood: null,
+                                      });
+                                    }}
+                                    className="p-0.5 rounded bg-white/10 hover:bg-rose-500/30 text-zinc-400 hover:text-rose-200 cursor-pointer"
+                                    title="Bỏ cân chỉnh (về tự động)"
+                                  >
+                                    <RotateCcw className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           );
@@ -1187,6 +1366,260 @@ export function TierListView({
             })}
           </div>
         </div>
+      ) : (
+        /* TAB 3: SONG SURVEY (FAST QUALITY + INTENSITY QUESTIONNAIRE) */
+        (() => {
+          const cap = Math.max(1, Math.min(enrichedPool.length, 100));
+          const target = enrichedPool[surveyTargetIdx % cap];
+          const refQuality = enrichedPool[surveyRefQualityIdx % cap];
+          const refIntensity = enrichedPool[surveyRefIntensityIdx % cap];
+
+          const nextSurveyTrack = (preferPlaying = false) => {
+            if (enrichedPool.length < 3) return;
+            let tIdx = Math.floor(Math.random() * cap);
+            if (preferPlaying && playingTrack) {
+              const found = enrichedPool.findIndex((x) => x.track.uri === playingTrack.uri);
+              if (found >= 0) tIdx = found;
+            }
+            const rQ = (tIdx + 1 + Math.floor(Math.random() * Math.max(1, cap - 2))) % cap;
+            let rI = (tIdx + 2 + Math.floor(Math.random() * Math.max(1, cap - 2))) % cap;
+            if (rI === rQ) rI = (rQ + 1) % cap;
+            setSurveyTargetIdx(tIdx);
+            setSurveyRefQualityIdx(rQ);
+            setSurveyRefIntensityIdx(rI);
+          };
+
+          if (!target || !refQuality || !refIntensity || enrichedPool.length < 3) {
+            return (
+              <div className="p-6 rounded-2xl glass-card text-xs text-zinc-400 text-center">
+                Cần ít nhất 3 bài hát trong thư viện để mở Song Survey.
+              </div>
+            );
+          }
+
+          return (
+            <div className="p-5 rounded-2xl glass-card space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-black text-white flex items-center gap-2">
+                    <ClipboardList className="w-4 h-4 text-cyan-300" />
+                    Song Survey • Khảo sát nhanh Độ Hay & Độ Mạnh ({surveyCount} câu đã trả lời)
+                  </h3>
+                  <p className="text-xs text-zinc-400">
+                    Trả lời nhanh các câu hỏi so sánh trực tiếp để app tự xếp Tier S/A/B/C/D và định vị trên Spectrum mà không cần tự đoán số.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {surveyNotice && (
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-bold">
+                      {surveyNotice}
+                    </span>
+                  )}
+                  {playingTrack && (
+                    <button
+                      type="button"
+                      onClick={() => nextSurveyTrack(true)}
+                      className="px-3 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-xs font-semibold cursor-pointer"
+                    >
+                      Khảo sát bài đang phát
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => nextSurveyTrack(false)}
+                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Bài tiếp theo →
+                  </button>
+                </div>
+              </div>
+
+              {/* Target Track Spotlight */}
+              <div className="p-4 rounded-2xl bg-white/[0.05] border border-white/15 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  {target.track.album?.images?.[0]?.url && (
+                    <img
+                      src={target.track.album.images[0].url}
+                      alt={target.track.name}
+                      className="w-16 h-16 rounded-xl object-cover shadow-lg shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-widest font-bold text-amber-300">
+                      Bài đang khảo sát
+                    </div>
+                    <div className="text-lg font-black text-white truncate">{target.track.name}</div>
+                    <div className="text-xs text-zinc-300 truncate">
+                      {(target.track.artists ?? []).map((a) => a.name).join(', ')} • Độ hay:{' '}
+                      <span className="text-amber-300 font-bold">
+                        {target.meta?.tier ? `Tier ${target.meta.tier}` : 'Chưa xếp'}
+                      </span>{' '}
+                      • Độ mạnh:{' '}
+                      <span className="text-cyan-300 font-bold">
+                        Tier {target.intensityTier} ({target.effectiveEnergy}/100)
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onPlayTrack(target.track.uri)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-black text-xs font-bold hover:brightness-90 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  Nghe thử bài này
+                </button>
+              </div>
+
+              {/* 2 Survey Questions */}
+              <div className="grid lg:grid-cols-2 gap-4">
+                {/* Question 1: Quality */}
+                <div className="p-4 rounded-2xl bg-black/35 border border-amber-400/25 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-amber-300">
+                      1. Bạn thấy bài này có HAY HƠN bài dưới đây không?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSurveyRefQualityIdx((i) => (i + 1 + Math.floor(Math.random() * 10)) % cap)
+                      }
+                      className="text-[10px] text-zinc-400 hover:text-white underline cursor-pointer"
+                    >
+                      Đổi bài mốc
+                    </button>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {refQuality.track.album?.images?.[0]?.url && (
+                        <img
+                          src={refQuality.track.album.images[0].url}
+                          alt={refQuality.track.name}
+                          className="w-10 h-10 rounded-lg object-cover shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">
+                          {refQuality.track.name}
+                        </div>
+                        <div className="text-[10px] text-zinc-400 truncate">
+                          {(refQuality.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
+                          {refQuality.meta?.tier ? `Tier ${refQuality.meta.tier}` : 'Chưa xếp Tier'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onPlayTrack(refQuality.track.uri)}
+                      className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    {[
+                      { label: 'Hay hơn hẳn', win: 'A' as const, cls: 'bg-amber-400/25 border-amber-300/50 text-amber-100' },
+                      { label: 'Hay hơn chút', win: 'A' as const, cls: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200' },
+                      { label: 'Ngang nhau', win: 'tie' as const, cls: 'bg-white/10 border-white/20 text-white' },
+                      { label: 'Kém hơn', win: 'B' as const, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => {
+                          applyPairwisePreference(target.track, refQuality.track, opt.win);
+                          setSurveyCount((c) => c + 1);
+                          setSurveyNotice(`Đã chấm Độ hay: ${opt.label}`);
+                          setSurveyRefQualityIdx((i) => (i + 3) % cap);
+                        }}
+                        className={`py-2 px-2 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Question 2: Intensity */}
+                <div className="p-4 rounded-2xl bg-black/35 border border-cyan-400/25 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
+                      2. Độ Mạnh / Cháy so với bài này thế nào?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSurveyRefIntensityIdx((i) => (i + 1 + Math.floor(Math.random() * 10)) % cap)
+                      }
+                      className="text-[10px] text-zinc-400 hover:text-white underline cursor-pointer"
+                    >
+                      Đổi bài mốc
+                    </button>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {refIntensity.track.album?.images?.[0]?.url && (
+                        <img
+                          src={refIntensity.track.album.images[0].url}
+                          alt={refIntensity.track.name}
+                          className="w-10 h-10 rounded-lg object-cover shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">
+                          {refIntensity.track.name}
+                        </div>
+                        <div className="text-[10px] text-zinc-400 truncate">
+                          {(refIntensity.track.artists ?? []).map((a) => a.name).join(', ')} • Tier{' '}
+                          {refIntensity.intensityTier} ({refIntensity.effectiveEnergy}/100)
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onPlayTrack(refIntensity.track.uri)}
+                      className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
+                    {[
+                      { label: 'Mạnh hơn hẳn', delta: 15, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
+                      { label: 'Mạnh hơn', delta: 7, cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200' },
+                      { label: 'Ngang lực', delta: 0, cls: 'bg-white/10 border-white/20 text-white' },
+                      { label: 'Nhẹ hơn', delta: -7, cls: 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' },
+                      { label: 'Nhẹ hơn hẳn', delta: -15, cls: 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => {
+                          applyRelativeEnergyComparison(
+                            target.track,
+                            target.effectiveEnergy,
+                            refIntensity.effectiveEnergy,
+                            opt.delta
+                          );
+                          setSurveyCount((c) => c + 1);
+                          setSurveyNotice(`Đã cân Độ mạnh: ${opt.label}`);
+                          setSurveyRefIntensityIdx((i) => (i + 3) % cap);
+                        }}
+                        className={`py-2 px-1.5 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()
       )}
     </div>
   );
