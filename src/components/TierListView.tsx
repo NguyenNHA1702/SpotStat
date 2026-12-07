@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import type { HistoryStats } from '../types/history';
 import type { SpotifyTrackItem } from '../types/recap';
-import { estimateTrackMood, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
+import { estimateTrackMood, formatMmSs, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
 import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
 import {
   applyPairwisePreference,
@@ -1367,29 +1367,67 @@ export function TierListView({
           </div>
         </div>
       ) : (
-        /* TAB 3: SONG SURVEY (FAST QUALITY + INTENSITY QUESTIONNAIRE) */
+        /* TAB 3: SONG SURVEY (WEIGHTED RANDOM + RICH STATS CONTEXT) */
         (() => {
-          const cap = Math.max(1, Math.min(enrichedPool.length, 100));
-          const target = enrichedPool[surveyTargetIdx % cap];
-          const refQuality = enrichedPool[surveyRefQualityIdx % cap];
-          const refIntensity = enrichedPool[surveyRefIntensityIdx % cap];
+          const surveyPool = enrichedPool.filter(
+            (x) => !playingTrack?.uri || x.track.uri !== playingTrack.uri || enrichedPool.length <= 4
+          );
+          const cap = Math.max(1, surveyPool.length);
+          const target = surveyPool[surveyTargetIdx % cap];
+          const refQuality = surveyPool[surveyRefQualityIdx % cap];
+          const refIntensity = surveyPool[surveyRefIntensityIdx % cap];
 
-          const nextSurveyTrack = (preferPlaying = false) => {
-            if (enrichedPool.length < 3) return;
-            let tIdx = Math.floor(Math.random() * cap);
-            if (preferPlaying && playingTrack) {
-              const found = enrichedPool.findIndex((x) => x.track.uri === playingTrack.uri);
-              if (found >= 0) tIdx = found;
+          const pickWeightedSurveyIndices = () => {
+            if (surveyPool.length < 3) return;
+            const uncalibratedIdxs: number[] = [];
+            const calibratedIdxs: number[] = [];
+            surveyPool.forEach((item, idx) => {
+              if (!item.isCalibrated || !item.meta?.tier) {
+                uncalibratedIdxs.push(idx);
+              } else {
+                calibratedIdxs.push(idx);
+              }
+            });
+
+            // 80% bias toward uncalibrated/unranked tracks, 20% chance for already-rated tracks (in case user got tired of them and wants to lower tier)
+            const pickFrom = (arr: number[]) => arr[Math.floor(Math.random() * arr.length)];
+            let tIdx = 0;
+            const roll = Math.random();
+            if (uncalibratedIdxs.length > 0 && (roll < 0.8 || calibratedIdxs.length === 0)) {
+              tIdx = pickFrom(uncalibratedIdxs);
+            } else if (calibratedIdxs.length > 0) {
+              tIdx = pickFrom(calibratedIdxs);
+            } else {
+              tIdx = Math.floor(Math.random() * cap);
             }
-            const rQ = (tIdx + 1 + Math.floor(Math.random() * Math.max(1, cap - 2))) % cap;
-            let rI = (tIdx + 2 + Math.floor(Math.random() * Math.max(1, cap - 2))) % cap;
-            if (rI === rQ) rI = (rQ + 1) % cap;
+
+            // Prefer calibrated/ranked anchors for reference tracks when available
+            const rankedAnchors = surveyPool
+              .map((x, i) => ({ x, i }))
+              .filter(({ x, i }) => i !== tIdx && Boolean(x.meta?.tier))
+              .map(({ i }) => i);
+            const energyAnchors = surveyPool
+              .map((x, i) => ({ x, i }))
+              .filter(({ x, i }) => i !== tIdx && x.isCalibrated)
+              .map(({ i }) => i);
+
+            const rQ =
+              rankedAnchors.length > 0
+                ? pickFrom(rankedAnchors)
+                : (tIdx + 1 + Math.floor(Math.random() * Math.max(1, cap - 2))) % cap;
+            let rI =
+              energyAnchors.length > 0
+                ? pickFrom(energyAnchors)
+                : (tIdx + 2 + Math.floor(Math.random() * Math.max(1, cap - 2))) % cap;
+            if (rI === tIdx || rI === rQ) {
+              rI = (rQ + 1 === tIdx ? rQ + 2 : rQ + 1) % cap;
+            }
             setSurveyTargetIdx(tIdx);
             setSurveyRefQualityIdx(rQ);
             setSurveyRefIntensityIdx(rI);
           };
 
-          if (!target || !refQuality || !refIntensity || enrichedPool.length < 3) {
+          if (!target || !refQuality || !refIntensity || surveyPool.length < 3) {
             return (
               <div className="p-6 rounded-2xl glass-card text-xs text-zinc-400 text-center">
                 Cần ít nhất 3 bài hát trong thư viện để mở Song Survey.
@@ -1397,16 +1435,62 @@ export function TierListView({
             );
           }
 
+          const renderTrackBadges = (item: (typeof enrichedPool)[number]) => {
+            const burnout =
+              item.skip.recentPct !== null &&
+              item.skip.allTimePct !== null &&
+              item.skip.recentPct > item.skip.allTimePct + 8;
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <span className="px-1.5 py-0.5 rounded bg-black/45 border border-white/10 text-zinc-300">
+                  {formatMmSs(item.track.duration_ms)}
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-black/45 border border-white/10 text-zinc-200">
+                  {item.skip.allTimePlays} lượt nghe
+                </span>
+                {item.skip.allTimePct !== null && (
+                  <span className="px-1.5 py-0.5 rounded bg-black/45 border border-white/10 text-zinc-300">
+                    Skip AT: {item.skip.allTimePct}%
+                  </span>
+                )}
+                {item.skip.recentPct !== null && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded border ${
+                      burnout
+                        ? 'bg-rose-500/20 border-rose-400/35 text-rose-200 font-bold'
+                        : 'bg-black/45 border-white/10 text-zinc-300'
+                    }`}
+                  >
+                    Skip 90d: {item.skip.recentPct}%{burnout ? ' ↑' : ''}
+                  </span>
+                )}
+                {item.mood.bpm && (
+                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/25 text-cyan-200">
+                    {item.mood.bpm} BPM
+                  </span>
+                )}
+                {item.mood.tags.slice(0, 3).map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-400/25 text-purple-200"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            );
+          };
+
           return (
-            <div className="p-5 rounded-2xl glass-card space-y-5">
+            <div className="p-5 rounded-2xl glass-card space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-base font-black text-white flex items-center gap-2">
                     <ClipboardList className="w-4 h-4 text-cyan-300" />
-                    Song Survey • Khảo sát nhanh Độ Hay & Độ Mạnh ({surveyCount} câu đã trả lời)
+                    Song Survey • Khảo sát Ngẫu nhiên Độ Hay & Độ Mạnh ({surveyCount} câu)
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    Trả lời nhanh các câu hỏi so sánh trực tiếp để app tự xếp Tier S/A/B/C/D và định vị trên Spectrum mà không cần tự đoán số.
+                    Ưu tiên 80% bài chưa cân/chưa xếp và 20% bài đã xếp (để kiểm tra nếu bạn bắt đầu chán & muốn hạ Tier).
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1415,28 +1499,19 @@ export function TierListView({
                       {surveyNotice}
                     </span>
                   )}
-                  {playingTrack && (
-                    <button
-                      type="button"
-                      onClick={() => nextSurveyTrack(true)}
-                      className="px-3 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-xs font-semibold cursor-pointer"
-                    >
-                      Khảo sát bài đang phát
-                    </button>
-                  )}
                   <button
                     type="button"
-                    onClick={() => nextSurveyTrack(false)}
-                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer"
+                    onClick={pickWeightedSurveyIndices}
+                    className="px-3.5 py-1.5 rounded-full bg-cyan-400 text-black text-xs font-black hover:brightness-110 cursor-pointer"
                   >
-                    Bài tiếp theo →
+                    Bài ngẫu nhiên tiếp theo →
                   </button>
                 </div>
               </div>
 
-              {/* Target Track Spotlight */}
-              <div className="p-4 rounded-2xl bg-white/[0.05] border border-white/15 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5 min-w-0">
+              {/* Target Track Spotlight with Full Stats */}
+              <div className="p-4 rounded-2xl bg-white/[0.05] border border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3.5 min-w-0">
                   {target.track.album?.images?.[0]?.url && (
                     <img
                       src={target.track.album.images[0].url}
@@ -1444,34 +1519,50 @@ export function TierListView({
                       className="w-16 h-16 rounded-xl object-cover shadow-lg shrink-0"
                     />
                   )}
-                  <div className="min-w-0">
-                    <div className="text-[10px] uppercase tracking-widest font-bold text-amber-300">
-                      Bài đang khảo sát
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] uppercase tracking-widest font-bold text-amber-300">
+                        Bài ngẫu nhiên
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          target.meta?.tier
+                            ? 'bg-amber-400 text-black'
+                            : 'bg-white/10 text-zinc-300'
+                        }`}
+                      >
+                        {target.meta?.tier ? `Tier ${target.meta.tier}` : 'Chưa xếp Tier'}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          target.isCalibrated
+                            ? 'bg-emerald-500/25 text-emerald-200'
+                            : 'bg-cyan-500/20 text-cyan-200'
+                        }`}
+                      >
+                        Độ mạnh {target.intensityTier} ({target.effectiveEnergy}/100 •{' '}
+                        {target.isCalibrated ? 'Đã cân' : 'Tự động'})
+                      </span>
                     </div>
                     <div className="text-lg font-black text-white truncate">{target.track.name}</div>
                     <div className="text-xs text-zinc-300 truncate">
-                      {(target.track.artists ?? []).map((a) => a.name).join(', ')} • Độ hay:{' '}
-                      <span className="text-amber-300 font-bold">
-                        {target.meta?.tier ? `Tier ${target.meta.tier}` : 'Chưa xếp'}
-                      </span>{' '}
-                      • Độ mạnh:{' '}
-                      <span className="text-cyan-300 font-bold">
-                        Tier {target.intensityTier} ({target.effectiveEnergy}/100)
-                      </span>
+                      {(target.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
+                      <span className="text-zinc-400">{target.track.album?.name}</span>
                     </div>
+                    {renderTrackBadges(target)}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => onPlayTrack(target.track.uri)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-black text-xs font-bold hover:brightness-90 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-black text-xs font-bold hover:brightness-90 cursor-pointer shrink-0 self-start sm:self-center"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  Nghe thử bài này
+                  Nghe thử
                 </button>
               </div>
 
-              {/* 2 Survey Questions */}
+              {/* 2 Survey Questions with Rich Reference Context */}
               <div className="grid lg:grid-cols-2 gap-4">
                 {/* Question 1: Quality */}
                 <div className="p-4 rounded-2xl bg-black/35 border border-amber-400/25 space-y-3">
@@ -1490,32 +1581,38 @@ export function TierListView({
                     </button>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {refQuality.track.album?.images?.[0]?.url && (
-                        <img
-                          src={refQuality.track.album.images[0].url}
-                          alt={refQuality.track.name}
-                          className="w-10 h-10 rounded-lg object-cover shrink-0"
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate">
-                          {refQuality.track.name}
-                        </div>
-                        <div className="text-[10px] text-zinc-400 truncate">
-                          {(refQuality.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
-                          {refQuality.meta?.tier ? `Tier ${refQuality.meta.tier}` : 'Chưa xếp Tier'}
+                  <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {refQuality.track.album?.images?.[0]?.url && (
+                          <img
+                            src={refQuality.track.album.images[0].url}
+                            alt={refQuality.track.name}
+                            className="w-11 h-11 rounded-lg object-cover shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            {refQuality.track.name}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 truncate">
+                            {(refQuality.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
+                            <span className="text-amber-300 font-bold">
+                              {refQuality.meta?.tier ? `Tier ${refQuality.meta.tier}` : 'Chưa xếp Tier'}
+                            </span>
+                            {refQuality.meta?.stars ? ` • ${refQuality.meta.stars}★` : ''}
+                          </div>
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => onPlayTrack(refQuality.track.uri)}
+                        className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onPlayTrack(refQuality.track.uri)}
-                      className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
-                    >
-                      <Play className="w-3 h-3 fill-current" />
-                    </button>
+                    {renderTrackBadges(refQuality)}
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -1559,32 +1656,38 @@ export function TierListView({
                     </button>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {refIntensity.track.album?.images?.[0]?.url && (
-                        <img
-                          src={refIntensity.track.album.images[0].url}
-                          alt={refIntensity.track.name}
-                          className="w-10 h-10 rounded-lg object-cover shrink-0"
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate">
-                          {refIntensity.track.name}
-                        </div>
-                        <div className="text-[10px] text-zinc-400 truncate">
-                          {(refIntensity.track.artists ?? []).map((a) => a.name).join(', ')} • Tier{' '}
-                          {refIntensity.intensityTier} ({refIntensity.effectiveEnergy}/100)
+                  <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {refIntensity.track.album?.images?.[0]?.url && (
+                          <img
+                            src={refIntensity.track.album.images[0].url}
+                            alt={refIntensity.track.name}
+                            className="w-11 h-11 rounded-lg object-cover shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            {refIntensity.track.name}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 truncate">
+                            {(refIntensity.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
+                            <span className="text-cyan-300 font-bold">
+                              Tier {refIntensity.intensityTier} ({refIntensity.effectiveEnergy}/100)
+                            </span>{' '}
+                            • {refIntensity.mood.label}
+                          </div>
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => onPlayTrack(refIntensity.track.uri)}
+                        className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onPlayTrack(refIntensity.track.uri)}
-                      className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
-                    >
-                      <Play className="w-3 h-3 fill-current" />
-                    </button>
+                    {renderTrackBadges(refIntensity)}
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
@@ -1612,6 +1715,53 @@ export function TierListView({
                         className={`py-2 px-1.5 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
                       >
                         {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Question 3: Direct Check-in / Lower Tier if getting tired of a song */}
+              <div className="p-3 rounded-2xl bg-black/30 border border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <span className="text-zinc-300 font-semibold">
+                  3. Chốt nhanh hoặc hạ/tăng Tier trực tiếp (nếu dạo này nghe chán hơn trước):
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-0.5">
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => saveTrackUserMeta(target.track, { stars: s })}
+                        className="cursor-pointer p-0.5"
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            (target.meta?.stars ?? 0) >= s
+                              ? 'text-amber-300 fill-amber-300'
+                              : 'text-zinc-600'
+                          }`}
+                        />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => {
+                          saveTrackUserMeta(target.track, { tier: t });
+                          setSurveyCount((c) => c + 1);
+                          setSurveyNotice(`Đã xếp Tier ${t}`);
+                        }}
+                        className={`w-7 h-7 rounded-lg text-xs font-black cursor-pointer ${
+                          target.meta?.tier === t
+                            ? 'bg-amber-400 text-black'
+                            : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                        }`}
+                      >
+                        {t}
                       </button>
                     ))}
                   </div>
