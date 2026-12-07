@@ -211,6 +211,10 @@ export function TierListView({
   const [surveyCount, setSurveyCount] = useState(0);
   const [surveyQualityStep, setSurveyQualityStep] = useState(0);
   const [surveyIntensityStep, setSurveyIntensityStep] = useState(0);
+  const [surveyQualityBounds, setSurveyQualityBounds] = useState<[number, number] | null>(null);
+  const [surveyIntensityBounds, setSurveyIntensityBounds] = useState<[number, number] | null>(null);
+  const [surveyQualityDone, setSurveyQualityDone] = useState(false);
+  const [surveyIntensityDone, setSurveyIntensityDone] = useState(false);
   const [surveyNotice, setSurveyNotice] = useState<string | null>(null);
   const [surveyGenreInput, setSurveyGenreInput] = useState('');
   const surveySeenTargetsRef = useRef<Set<string>>(new Set());
@@ -1403,68 +1407,66 @@ export function TierListView({
           </div>
         </div>
       ) : (
-        /* TAB 3: SONG SURVEY (URI-STABLE WEIGHTED RANDOM + RICH STATS CONTEXT) */
+        /* TAB 3: SONG SURVEY (BINARY SEARCH BOUNDARY SURVEY ON SURVEYED ANCHORS ONLY, 1..5 STEPS) */
         (() => {
           const surveyPool = enrichedPool;
           const pickFrom = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
 
-          // Resolve target & anchors stably by URI so changing Spotify playback NEVER resets them
           const resolvedTarget =
             (surveyTargetUri ? trackByUri.get(surveyTargetUri) : undefined) ??
             surveyPool.find((x) => x.track.uri !== playingTrack?.uri) ??
             surveyPool[0];
           const targetUri = resolvedTarget?.track.uri ?? '';
 
-          const resolvedRefQuality =
-            (surveyRefQualityUri && surveyRefQualityUri !== targetUri
-              ? trackByUri.get(surveyRefQualityUri)
-              : undefined) ??
-            surveyPool.find((x) => x.track.uri !== targetUri) ??
-            surveyPool[1];
+          // ONLY use already-surveyed / already-calibrated tracks as anchors (sorted low -> high for binary search)
+          const tierWeight = (t?: TrackTier | null) =>
+            t === 'S' ? 5000 : t === 'A' ? 4000 : t === 'B' ? 3000 : t === 'C' ? 2000 : t === 'D' ? 1000 : 0;
 
-          const resolvedRefIntensity =
+          const qualityAnchors = surveyPool
+            .filter((x) => x.track.uri !== targetUri && Boolean(x.meta?.tier))
+            .sort(
+              (a, b) =>
+                (tierWeight(a.meta?.tier) + (a.meta?.ratingScore ?? 1000)) -
+                (tierWeight(b.meta?.tier) + (b.meta?.ratingScore ?? 1000))
+            );
+
+          const intensityAnchors = surveyPool
+            .filter((x) => x.track.uri !== targetUri && x.isCalibrated)
+            .sort((a, b) => a.effectiveEnergy - b.effectiveEnergy);
+
+          const maxQSteps = Math.min(5, qualityAnchors.length);
+          const maxISteps = Math.min(5, intensityAnchors.length);
+
+          const qLo = surveyQualityBounds ? Math.max(0, surveyQualityBounds[0]) : 0;
+          const qHi = surveyQualityBounds
+            ? Math.min(qualityAnchors.length - 1, surveyQualityBounds[1])
+            : qualityAnchors.length - 1;
+          const qMid = qualityAnchors.length > 0 && qLo <= qHi ? Math.floor((qLo + qHi) / 2) : -1;
+
+          const iLo = surveyIntensityBounds ? Math.max(0, surveyIntensityBounds[0]) : 0;
+          const iHi = surveyIntensityBounds
+            ? Math.min(intensityAnchors.length - 1, surveyIntensityBounds[1])
+            : intensityAnchors.length - 1;
+          const iMid = intensityAnchors.length > 0 && iLo <= iHi ? Math.floor((iLo + iHi) / 2) : -1;
+
+          const refQuality =
+            (surveyRefQualityUri &&
+            surveyRefQualityUri !== targetUri &&
+            qualityAnchors.some((x) => x.track.uri === surveyRefQualityUri)
+              ? trackByUri.get(surveyRefQualityUri)
+              : undefined) ?? (qMid >= 0 ? qualityAnchors[qMid] : undefined);
+
+          const refIntensity =
             (surveyRefIntensityUri &&
             surveyRefIntensityUri !== targetUri &&
-            surveyRefIntensityUri !== resolvedRefQuality?.track.uri
+            intensityAnchors.some((x) => x.track.uri === surveyRefIntensityUri)
               ? trackByUri.get(surveyRefIntensityUri)
-              : undefined) ??
-            surveyPool.find(
-              (x) => x.track.uri !== targetUri && x.track.uri !== resolvedRefQuality?.track.uri
-            ) ??
-            surveyPool[2];
+              : undefined) ?? (iMid >= 0 ? intensityAnchors[iMid] : undefined);
 
           const target = resolvedTarget;
-          const refQuality = resolvedRefQuality;
-          const refIntensity = resolvedRefIntensity;
-
-          const pickRandomRefUri = (
-            which: 'quality' | 'intensity',
-            excludeUris: Set<string>
-          ): string => {
-            const seenRef =
-              which === 'quality' ? surveySeenQualityRefsRef.current : surveySeenIntensityRefsRef.current;
-            let available = surveyPool.filter(
-              (x) => !excludeUris.has(x.track.uri) && !seenRef.has(x.track.uri)
-            );
-            if (available.length === 0) {
-              seenRef.clear();
-              available = surveyPool.filter((x) => !excludeUris.has(x.track.uri));
-            }
-            const preferred = available.filter((x) =>
-              which === 'quality' ? Boolean(x.meta?.tier) : x.isCalibrated
-            );
-            let picked: (typeof enrichedPool)[number];
-            if (preferred.length >= 4 && Math.random() < 0.6) {
-              picked = pickFrom(preferred);
-            } else {
-              picked = available.length > 0 ? pickFrom(available) : surveyPool[0];
-            }
-            seenRef.add(picked.track.uri);
-            return picked.track.uri;
-          };
 
           const pickWeightedSurveyIndices = () => {
-            if (surveyPool.length < 3) return;
+            if (surveyPool.length < 2) return;
             if (targetUri) surveySeenTargetsRef.current.add(targetUri);
 
             let candidates = surveyPool.filter(
@@ -1496,40 +1498,120 @@ export function TierListView({
             surveySeenQualityRefsRef.current.clear();
             surveySeenIntensityRefsRef.current.clear();
 
-            const rQ = pickRandomRefUri('quality', new Set([chosen.track.uri]));
-            const rI = pickRandomRefUri('intensity', new Set([chosen.track.uri, rQ]));
+            const nextQAnchors = surveyPool
+              .filter((x) => x.track.uri !== chosen.track.uri && Boolean(x.meta?.tier))
+              .sort(
+                (a, b) =>
+                  (tierWeight(a.meta?.tier) + (a.meta?.ratingScore ?? 1000)) -
+                  (tierWeight(b.meta?.tier) + (b.meta?.ratingScore ?? 1000))
+              );
+            const nextIAnchors = surveyPool
+              .filter((x) => x.track.uri !== chosen.track.uri && x.isCalibrated)
+              .sort((a, b) => a.effectiveEnergy - b.effectiveEnergy);
+
+            const qMidNext = nextQAnchors.length > 0 ? Math.floor((nextQAnchors.length - 1) / 2) : -1;
+            const iMidNext = nextIAnchors.length > 0 ? Math.floor((nextIAnchors.length - 1) / 2) : -1;
+
             setSurveyTargetUri(chosen.track.uri);
-            setSurveyRefQualityUri(rQ);
-            setSurveyRefIntensityUri(rI);
+            setSurveyRefQualityUri(qMidNext >= 0 ? nextQAnchors[qMidNext].track.uri : '');
+            setSurveyRefIntensityUri(iMidNext >= 0 ? nextIAnchors[iMidNext].track.uri : '');
+            setSurveyQualityBounds(
+              nextQAnchors.length > 0 ? [0, nextQAnchors.length - 1] : null
+            );
+            setSurveyIntensityBounds(
+              nextIAnchors.length > 0 ? [0, nextIAnchors.length - 1] : null
+            );
             setSurveyQualityStep(0);
             setSurveyIntensityStep(0);
+            setSurveyQualityDone(nextQAnchors.length === 0);
+            setSurveyIntensityDone(nextIAnchors.length === 0);
           };
 
-          const advanceSurveyAnchor = (which: 'quality' | 'intensity') => {
-            const nextQ = which === 'quality' ? Math.min(5, surveyQualityStep + 1) : surveyQualityStep;
-            const nextI = which === 'intensity' ? Math.min(5, surveyIntensityStep + 1) : surveyIntensityStep;
-            setSurveyQualityStep(nextQ);
-            setSurveyIntensityStep(nextI);
-            if (nextQ >= 5 && nextI >= 5) {
-              setSurveyNotice('Đã xong 5 Tier + 5 Mood → Chuyển sang bài mới!');
-              pickWeightedSurveyIndices();
-              return;
+          const stepBinaryQuality = (win: 'A' | 'B' | 'tie') => {
+            if (!refQuality) return;
+            const curIdx = qualityAnchors.findIndex((x) => x.track.uri === refQuality.track.uri);
+            const nextStep = surveyQualityStep + 1;
+            let nextLo = qLo;
+            let nextHi = qHi;
+            if (curIdx >= 0) {
+              if (win === 'A') nextLo = curIdx + 1; // target > ref -> search upper half
+              else if (win === 'B') nextHi = curIdx - 1; // target < ref -> search lower half
+              else {
+                nextLo = curIdx;
+                nextHi = curIdx - 1; // tie -> converged
+              }
             }
-            if (which === 'quality') {
-              setSurveyRefQualityUri((cur) =>
-                pickRandomRefUri('quality', new Set([targetUri, cur]))
-              );
+            const converged = win === 'tie' || nextLo > nextHi || nextStep >= maxQSteps;
+            setSurveyQualityStep(Math.min(maxQSteps, nextStep));
+            setSurveyQualityBounds([nextLo, nextHi]);
+
+            // Auto-assign Tier from converged boundary if target didn't have one yet
+            if (converged && refQuality.meta?.tier && !target.meta?.tier) {
+              saveTrackUserMeta(target.track, { tier: refQuality.meta.tier });
+            }
+
+            if (converged) {
+              setSurveyQualityDone(true);
+              if (surveyIntensityDone || maxISteps === 0) {
+                setSurveyNotice('Đã tìm xong biên → Chuyển sang bài mới!');
+                pickWeightedSurveyIndices();
+                return;
+              }
             } else {
-              setSurveyRefIntensityUri((cur) =>
-                pickRandomRefUri('intensity', new Set([targetUri, cur]))
-              );
+              const nextMid = Math.floor((nextLo + nextHi) / 2);
+              if (qualityAnchors[nextMid]) {
+                setSurveyRefQualityUri(qualityAnchors[nextMid].track.uri);
+              }
             }
           };
 
-          if (!target || !refQuality || !refIntensity || surveyPool.length < 3) {
+          const stepBinaryIntensity = (delta: number) => {
+            if (!refIntensity) return;
+            const curIdx = intensityAnchors.findIndex((x) => x.track.uri === refIntensity.track.uri);
+            const nextStep = surveyIntensityStep + 1;
+            let nextLo = iLo;
+            let nextHi = iHi;
+            if (curIdx >= 0) {
+              if (delta > 0) nextLo = curIdx + 1; // target stronger -> upper half
+              else if (delta < 0) nextHi = curIdx - 1; // target lighter -> lower half
+              else {
+                nextLo = curIdx;
+                nextHi = curIdx - 1; // equal -> converged
+              }
+            }
+            const converged = delta === 0 || nextLo > nextHi || nextStep >= maxISteps;
+            setSurveyIntensityStep(Math.min(maxISteps, nextStep));
+            setSurveyIntensityBounds([nextLo, nextHi]);
+
+            // Place target precisely at midpoint of remaining [nextLo, nextHi] bounds if bracketed!
+            if (nextLo > 0 && nextHi < intensityAnchors.length - 1 && nextLo <= nextHi) {
+              const midBracket = Math.round(
+                (intensityAnchors[Math.max(0, nextLo - 1)].effectiveEnergy +
+                  intensityAnchors[Math.min(intensityAnchors.length - 1, nextHi + 1)].effectiveEnergy) /
+                  2
+              );
+              setTrackEnergy(target.track, midBracket);
+            }
+
+            if (converged) {
+              setSurveyIntensityDone(true);
+              if (surveyQualityDone || maxQSteps === 0) {
+                setSurveyNotice('Đã tìm xong biên → Chuyển sang bài mới!');
+                pickWeightedSurveyIndices();
+                return;
+              }
+            } else {
+              const nextMid = Math.floor((nextLo + nextHi) / 2);
+              if (intensityAnchors[nextMid]) {
+                setSurveyRefIntensityUri(intensityAnchors[nextMid].track.uri);
+              }
+            }
+          };
+
+          if (!target || surveyPool.length < 2) {
             return (
               <div className="p-6 rounded-2xl glass-card text-xs text-zinc-400 text-center">
-                Cần ít nhất 3 bài hát trong thư viện để mở Song Survey.
+                Cần ít nhất 2 bài hát trong thư viện để mở Song Survey.
               </div>
             );
           }
@@ -1584,18 +1666,18 @@ export function TierListView({
             <div className="p-5 rounded-2xl glass-card space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <h3 className="text-base font-black text-white flex items-center gap-2 flex-wrap">
                     <ClipboardList className="w-4 h-4 text-cyan-300" />
-                    Song Survey • Khảo sát Ngẫu nhiên ({surveyCount} câu)
+                    Song Survey • Tìm biên ({surveyCount} câu)
                     <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[11px] font-mono">
-                      Tier {surveyQualityStep}/5
+                      Tier {surveyQualityStep}/{maxQSteps}
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-cyan-400/20 border border-cyan-300/35 text-cyan-200 text-[11px] font-mono">
-                      Mood {surveyIntensityStep}/5
+                      Mood {surveyIntensityStep}/{maxISteps}
                     </span>
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    5 bài mốc bên Tier + 5 bài mốc bên Mood (tự chuyển bài mới khi xong cả hai). Ưu tiên 80% bài chưa cân / 20% bài đã xếp.
+                    Chỉ lấy các bài đã survey/đã cân làm mốc để tìm biên nhị phân (tối thiểu 1, tối đa 5 bài). Nếu chưa có bài mốc nào, xếp Tier trực tiếp ở mục 3 rồi Skip!
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1680,164 +1762,206 @@ export function TierListView({
 
               {/* 2 Survey Questions with Rich Reference Context */}
               <div className="grid lg:grid-cols-2 gap-4">
-                {/* Question 1: Quality */}
+                {/* Question 1: Quality (Binary Search on Surveyed Tier Anchors) */}
                 <div className="p-4 rounded-2xl bg-black/35 border border-amber-400/25 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black uppercase tracking-wider text-amber-300">
-                      1. Có HAY HƠN bài này không? ({surveyQualityStep}/5)
+                      1. Có HAY HƠN bài mốc này? ({surveyQualityStep}/{maxQSteps})
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSurveyRefQualityUri((cur) =>
-                          pickRandomRefUri('quality', new Set([targetUri, cur]))
-                        )
-                      }
-                      className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 font-semibold cursor-pointer"
-                    >
-                      Skip mốc →
-                    </button>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        {refQuality.track.album?.images?.[0]?.url && (
-                          <img
-                            src={refQuality.track.album.images[0].url}
-                            alt={refQuality.track.name}
-                            className="w-11 h-11 rounded-lg object-cover shrink-0"
-                          />
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">
-                            {refQuality.track.name}
-                          </div>
-                          <div className="text-[10px] text-zinc-400 truncate">
-                            {(refQuality.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
-                            <span className="text-amber-300 font-bold">
-                              {refQuality.meta?.tier ? `Tier ${refQuality.meta.tier}` : 'Chưa xếp Tier'}
-                            </span>
-                            {refQuality.meta?.stars ? ` • ${refQuality.meta.stars}★` : ''}
-                          </div>
-                        </div>
-                      </div>
+                    {refQuality && !surveyQualityDone && (
                       <button
-                        type="button"
-                        onClick={() => onPlayTrack(refQuality.track.uri)}
-                        className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
-                      >
-                        <Play className="w-3 h-3 fill-current" />
-                      </button>
-                    </div>
-                    {renderTrackBadges(refQuality)}
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    {[
-                      { label: 'Hay hơn hẳn', win: 'A' as const, cls: 'bg-amber-400/25 border-amber-300/50 text-amber-100' },
-                      { label: 'Hay hơn chút', win: 'A' as const, cls: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200' },
-                      { label: 'Ngang nhau', win: 'tie' as const, cls: 'bg-white/10 border-white/20 text-white' },
-                      { label: 'Kém hơn', win: 'B' as const, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.label}
                         type="button"
                         onClick={() => {
-                          applyPairwisePreference(target.track, refQuality.track, opt.win);
-                          setSurveyCount((c) => c + 1);
-                          setSurveyNotice(`Đã chấm Độ hay: ${opt.label}`);
-                          advanceSurveyAnchor('quality');
+                          const others = qualityAnchors.filter((x) => x.track.uri !== refQuality.track.uri);
+                          if (others.length > 0) {
+                            setSurveyRefQualityUri(pickFrom(others).track.uri);
+                          }
                         }}
-                        className={`py-2 px-2 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                        className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 font-semibold cursor-pointer"
                       >
-                        {opt.label}
+                        Skip mốc →
                       </button>
-                    ))}
+                    )}
                   </div>
+
+                  {!refQuality || maxQSteps === 0 ? (
+                    <div className="p-4 rounded-xl bg-white/[0.03] border border-dashed border-amber-400/30 text-xs text-zinc-300 space-y-1">
+                      <div className="font-bold text-amber-200">
+                        Chưa có bài mốc nào đã xếp Tier!
+                      </div>
+                      <div className="text-[11px] text-zinc-400">
+                        Hãy chọn nhanh Tier <span className="text-white font-bold">S / A / B / C / D</span> ở mục 3 bên dưới rồi bấm <span className="text-white font-bold">Skip bài này</span> để tạo bài mốc đầu tiên.
+                      </div>
+                    </div>
+                  ) : surveyQualityDone ? (
+                    <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-400/30 text-xs text-emerald-200 font-bold">
+                      ✓ Đã tìm xong biên bên Tier ({surveyQualityStep}/{maxQSteps})! Hoàn tất bên Mood hoặc bấm Skip để sang bài mới.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {refQuality.track.album?.images?.[0]?.url && (
+                              <img
+                                src={refQuality.track.album.images[0].url}
+                                alt={refQuality.track.name}
+                                className="w-11 h-11 rounded-lg object-cover shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {refQuality.track.name}
+                              </div>
+                              <div className="text-[10px] text-zinc-400 truncate">
+                                {(refQuality.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
+                                <span className="text-amber-300 font-bold">
+                                  Tier {refQuality.meta?.tier}
+                                </span>
+                                {refQuality.meta?.stars ? ` • ${refQuality.meta.stars}★` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onPlayTrack(refQuality.track.uri)}
+                            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                          </button>
+                        </div>
+                        {renderTrackBadges(refQuality)}
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        {[
+                          { label: 'Hay hơn hẳn', win: 'A' as const, cls: 'bg-amber-400/25 border-amber-300/50 text-amber-100' },
+                          { label: 'Hay hơn chút', win: 'A' as const, cls: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200' },
+                          { label: 'Ngang nhau', win: 'tie' as const, cls: 'bg-white/10 border-white/20 text-white' },
+                          { label: 'Kém hơn', win: 'B' as const, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => {
+                              applyPairwisePreference(target.track, refQuality.track, opt.win);
+                              setSurveyCount((c) => c + 1);
+                              setSurveyNotice(`Đã chấm Độ hay: ${opt.label}`);
+                              stepBinaryQuality(opt.win);
+                            }}
+                            className={`py-2 px-2 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </div>
 
-                {/* Question 2: Intensity */}
+                {/* Question 2: Intensity (Binary Search on Calibrated Mood Anchors) */}
                 <div className="p-4 rounded-2xl bg-black/35 border border-cyan-400/25 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
-                      2. Độ Mạnh / Cháy so với bài này? ({surveyIntensityStep}/5)
+                      2. Độ Mạnh / Cháy so với mốc này? ({surveyIntensityStep}/{maxISteps})
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSurveyRefIntensityUri((cur) =>
-                          pickRandomRefUri('intensity', new Set([targetUri, cur]))
-                        )
-                      }
-                      className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 font-semibold cursor-pointer"
-                    >
-                      Skip mốc →
-                    </button>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        {refIntensity.track.album?.images?.[0]?.url && (
-                          <img
-                            src={refIntensity.track.album.images[0].url}
-                            alt={refIntensity.track.name}
-                            className="w-11 h-11 rounded-lg object-cover shrink-0"
-                          />
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">
-                            {refIntensity.track.name}
-                          </div>
-                          <div className="text-[10px] text-zinc-400 truncate">
-                            {(refIntensity.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
-                            <span className="text-cyan-300 font-bold">
-                              Tier {refIntensity.intensityTier} ({refIntensity.effectiveEnergy}/100)
-                            </span>{' '}
-                            • {refIntensity.mood.label}
-                          </div>
-                        </div>
-                      </div>
+                    {refIntensity && !surveyIntensityDone && (
                       <button
-                        type="button"
-                        onClick={() => onPlayTrack(refIntensity.track.uri)}
-                        className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
-                      >
-                        <Play className="w-3 h-3 fill-current" />
-                      </button>
-                    </div>
-                    {renderTrackBadges(refIntensity)}
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
-                    {[
-                      { label: 'Mạnh hơn hẳn', delta: 15, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
-                      { label: 'Mạnh hơn', delta: 7, cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200' },
-                      { label: 'Ngang lực', delta: 0, cls: 'bg-white/10 border-white/20 text-white' },
-                      { label: 'Nhẹ hơn', delta: -7, cls: 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' },
-                      { label: 'Nhẹ hơn hẳn', delta: -15, cls: 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.label}
                         type="button"
                         onClick={() => {
-                          applyRelativeEnergyComparison(
-                            target.track,
-                            target.effectiveEnergy,
-                            refIntensity.effectiveEnergy,
-                            opt.delta
+                          const others = intensityAnchors.filter(
+                            (x) => x.track.uri !== refIntensity.track.uri
                           );
-                          setSurveyCount((c) => c + 1);
-                          setSurveyNotice(`Đã cân Độ mạnh: ${opt.label}`);
-                          advanceSurveyAnchor('intensity');
+                          if (others.length > 0) {
+                            setSurveyRefIntensityUri(pickFrom(others).track.uri);
+                          }
                         }}
-                        className={`py-2 px-1.5 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                        className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 font-semibold cursor-pointer"
                       >
-                        {opt.label}
+                        Skip mốc →
                       </button>
-                    ))}
+                    )}
                   </div>
+
+                  {!refIntensity || maxISteps === 0 ? (
+                    <div className="p-4 rounded-xl bg-white/[0.03] border border-dashed border-cyan-400/30 text-xs text-zinc-300 space-y-1">
+                      <div className="font-bold text-cyan-200">
+                        Chưa có bài mốc nào đã cân Độ mạnh!
+                      </div>
+                      <div className="text-[11px] text-zinc-400">
+                        Hãy cân nhanh 1 bài ở mục <span className="text-white font-bold">Độ Mạnh + Spectrum</span> hoặc bấm <span className="text-white font-bold">✓ Hợp lý</span> ở thanh Đang phát để tạo bài mốc đầu tiên.
+                      </div>
+                    </div>
+                  ) : surveyIntensityDone ? (
+                    <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-400/30 text-xs text-emerald-200 font-bold">
+                      ✓ Đã tìm xong biên Độ mạnh ({surveyIntensityStep}/{maxISteps})! Hoàn tất bên Tier hoặc bấm Skip để sang bài mới.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {refIntensity.track.album?.images?.[0]?.url && (
+                              <img
+                                src={refIntensity.track.album.images[0].url}
+                                alt={refIntensity.track.name}
+                                className="w-11 h-11 rounded-lg object-cover shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {refIntensity.track.name}
+                              </div>
+                              <div className="text-[10px] text-zinc-400 truncate">
+                                {(refIntensity.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
+                                <span className="text-cyan-300 font-bold">
+                                  Tier {refIntensity.intensityTier} ({refIntensity.effectiveEnergy}/100)
+                                </span>{' '}
+                                • {refIntensity.mood.label}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onPlayTrack(refIntensity.track.uri)}
+                            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                          </button>
+                        </div>
+                        {renderTrackBadges(refIntensity)}
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
+                        {[
+                          { label: 'Mạnh hơn hẳn', delta: 15, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
+                          { label: 'Mạnh hơn', delta: 7, cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200' },
+                          { label: 'Ngang lực', delta: 0, cls: 'bg-white/10 border-white/20 text-white' },
+                          { label: 'Nhẹ hơn', delta: -7, cls: 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' },
+                          { label: 'Nhẹ hơn hẳn', delta: -15, cls: 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => {
+                              applyRelativeEnergyComparison(
+                                target.track,
+                                target.effectiveEnergy,
+                                refIntensity.effectiveEnergy,
+                                opt.delta
+                              );
+                              setSurveyCount((c) => c + 1);
+                              setSurveyNotice(`Đã cân Độ mạnh: ${opt.label}`);
+                              stepBinaryIntensity(opt.delta);
+                            }}
+                            className={`py-2 px-1.5 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
 
