@@ -766,7 +766,116 @@ export function TierListView({
       ) : (
         /* TAB 2: INTENSITY TIERS S..D WITH DRAGGABLE SPECTRUM */
         <div className="space-y-3">
-          {selectedItem && (
+          {playingTrack && (() => {
+            const pItem = trackByUri.get(playingTrack.uri);
+            if (!pItem) return null;
+            return (
+              <div
+                draggable
+                onDragStart={(e) => {
+                  setDraggedUri(pItem.track.uri);
+                  e.dataTransfer.setData('text/plain', pItem.track.uri);
+                }}
+                onDragEnd={() => {
+                  setDraggedUri(null);
+                  setDragOverZone(null);
+                }}
+                className="p-3 rounded-2xl bg-emerald-500/[0.08] border border-emerald-400/30 flex flex-wrap items-center justify-between gap-3 cursor-grab active:cursor-grabbing"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <GripVertical className="w-3.5 h-3.5 text-emerald-300/70 shrink-0" />
+                  {pItem.track.album?.images?.[0]?.url && (
+                    <img
+                      src={pItem.track.album.images[0].url}
+                      alt={pItem.track.name}
+                      className="w-9 h-9 rounded-lg object-cover shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] uppercase tracking-wider font-black text-emerald-300">
+                        Đang phát
+                      </span>
+                      <span className="text-xs font-bold text-white truncate max-w-[200px]">
+                        {pItem.track.name}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-amber-400 text-black text-[10px] font-black">
+                        Tier {pItem.intensityTier} • {pItem.effectiveEnergy}/100
+                      </span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                          pItem.isCalibrated
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-white/10 text-zinc-300'
+                        }`}
+                      >
+                        {pItem.isCalibrated ? '✓ Đã cân' : 'Tự động'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-zinc-400 truncate">
+                      Kéo thẻ này thả thẳng lên thanh Spectrum S/A/B/C/D hoặc chỉnh nhanh độ mạnh ở bên phải
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={pItem.effectiveEnergy}
+                    onChange={(e) => setTrackEnergy(pItem.track, Number(e.target.value))}
+                    className="w-24 accent-[var(--accent-primary)] cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTrackEnergy(pItem.track, pItem.effectiveEnergy - 5)}
+                    className="px-2 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 text-[10px] font-bold cursor-pointer"
+                  >
+                    -5 Nhẹ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTrackEnergy(pItem.track, pItem.effectiveEnergy + 5)}
+                    className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[10px] font-bold cursor-pointer"
+                  >
+                    +5 Mạnh
+                  </button>
+                  {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => {
+                        setTrackEnergy(pItem.track, tierMidEnergy(t));
+                        setSelectedUri(pItem.track.uri);
+                      }}
+                      className={`w-6 h-6 rounded-md text-[10px] font-black cursor-pointer ${
+                        pItem.intensityTier === t
+                          ? 'bg-amber-400 text-black'
+                          : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                  {!pItem.isCalibrated && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTrackEnergy(pItem.track, pItem.effectiveEnergy);
+                        setSelectedUri(pItem.track.uri);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-400 text-black text-[10px] font-black hover:brightness-110 cursor-pointer"
+                    >
+                      + Chấm vào Spectrum
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {selectedItem && selectedItem.track.uri !== playingTrack?.uri && (
             <div className="p-3 rounded-2xl bg-white/[0.06] border border-white/15 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 {selectedItem.track.album?.images?.[0]?.url && (
