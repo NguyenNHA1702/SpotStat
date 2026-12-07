@@ -612,6 +612,26 @@ export function saveArtistGenresOverride(artistKeys: string[], genres: string[])
   }
 }
 
+export function saveBatchArtistGenresOverride(updates: Record<string, string[]>): void {
+  const overrides = loadArtistGenreOverrides();
+  const cached = loadCachedArtistGenres();
+  for (const [rawKey, genres] of Object.entries(updates)) {
+    const k = rawKey.trim().toLowerCase();
+    if (!k) continue;
+    const cleanGenres = Array.from(
+      new Set(genres.map((g) => g.trim().toLowerCase()).filter(Boolean))
+    );
+    overrides[k] = cleanGenres;
+    cached[k] = cleanGenres;
+  }
+  try {
+    localStorage.setItem(GENRE_OVERRIDE_KEY, JSON.stringify(overrides));
+    localStorage.setItem(GENRE_CACHE_KEY, JSON.stringify(cached));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function resetArtistGenreOverrides(): void {
   try {
     localStorage.removeItem(GENRE_OVERRIDE_KEY);

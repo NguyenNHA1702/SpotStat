@@ -77,6 +77,7 @@ import {
   removeTrackFromPlaylist,
   reorderPlaylistTrack,
   saveArtistGenresOverride,
+  saveBatchArtistGenresOverride,
   saveCachedArtistGenres,
 } from './lib/spotifyApi';
 import { formatMinutes, formatRelativeDays, formatShortDate } from './lib/statFormat';
@@ -89,6 +90,7 @@ import { THEME_PRESETS, ThemeSettingsPanel } from './components/ThemeSettingsPan
 import { InspectorModal, type InspectorModalTarget } from './components/InspectorModal';
 import { QueueMixerModal } from './components/QueueMixerModal';
 import { TierListView } from './components/TierListView';
+import { GenreManagerView } from './components/GenreManagerView';
 import { LyricsView } from './components/LyricsView';
 import { estimateTrackMood, getSkipMetrics, getTrackTags } from './lib/mixAnalysis';
 import {
@@ -110,6 +112,7 @@ type ActiveView =
   | 'playlists'
   | 'mixer'
   | 'tierlist'
+  | 'genres'
   | 'story'
   | 'race'
   | 'data'
@@ -1701,6 +1704,11 @@ export function App() {
       subtitle: 'Phân tầng độ mạnh S / A / B / C / D kèm dải Spectrum trong từng bậc & so sánh độ mạnh 2 bài',
       gradient: 'from-[#b45309] via-[#311042]/80 to-[var(--bg-surface)]',
     },
+    genres: {
+      title: 'Quản lý Thể loại (Merge / Branch / Fuse)',
+      subtitle: 'Xem tất cả thể loại hiện có, gộp thể loại thừa, tách nhánh con hoặc hòa trộn thể loại mới (đồng bộ Bar Chart Race)',
+      gradient: 'from-[#6d28d9] via-[#1e1b4b]/80 to-[var(--bg-surface)]',
+    },
     story: {
       title: 'Recap Story',
       subtitle: 'Trải nghiệm Wrapped cá nhân + hiệu ứng Explosion & tải Poster PNG',
@@ -1740,6 +1748,7 @@ export function App() {
     { id: 'playlists', label: 'Playlists', sub: `${playlists.length} danh sách`, icon: Layers, color: 'from-blue-500 to-indigo-600' },
     { id: 'mixer', label: 'Mix Studio', sub: 'Trộn Queue & Bù Mood', icon: Wand2, color: 'from-pink-500 to-amber-500' },
     { id: 'tierlist', label: 'Tier List', sub: 'S/A/B/C/D & So sánh 2 bài', icon: Trophy, color: 'from-amber-400 to-rose-500' },
+    { id: 'genres', label: 'Thể loại', sub: 'Merge, Branch & Fuse', icon: Sparkles, color: 'from-purple-500 to-indigo-600' },
     { id: 'story', label: 'Recap Story', sub: 'Wrapped + Explosion', icon: Sparkles, color: 'from-fuchsia-500 to-purple-600' },
     { id: 'race', label: 'Bar Chart Race', sub: 'Timeline theo tháng', icon: Trophy, color: 'from-amber-400 to-orange-600' },
     { id: 'data', label: 'Screen Time', sub: 'Giờ, % & Lịch sử năm', icon: Database, color: 'from-emerald-400 to-cyan-600' },
@@ -3694,6 +3703,20 @@ export function App() {
                 onUpdateArtistGenres={(artistKeys, genres) => {
                   saveArtistGenresOverride(artistKeys, genres);
                   setArtistGenresMap(loadCachedArtistGenres());
+                }}
+              />
+            )}
+
+            {view === 'genres' && (
+              <GenreManagerView
+                artistGenresMap={artistGenresMap}
+                topArtists={topArtists}
+                historyStats={historyStats}
+                onBatchUpdateGenres={(updates, noticeMsg) => {
+                  saveBatchArtistGenresOverride(updates);
+                  setArtistGenresMap(loadCachedArtistGenres());
+                  setNotice(noticeMsg);
+                  setTimeout(() => setNotice(null), 4000);
                 }}
               />
             )}

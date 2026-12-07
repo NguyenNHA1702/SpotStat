@@ -233,7 +233,7 @@ export function TierListView({
   const userMetaMap = useTrackUserMetaMap();
   const audioCache = useAudioAnalysisCache();
 
-  // Deduplicated pool of candidate tracks (stable order; append playingTrack at end if missing)
+  // Deduplicated pool of candidate tracks (by URI AND normalized title+artist so linked playingTrack never duplicates!)
   const poolTracks = useMemo(() => {
     const raw =
       sourcePool === 'top'
@@ -242,16 +242,26 @@ export function TierListView({
           ? likedTracks
           : [...topTracks, ...likedTracks];
     const seen = new Set<string>();
+    const seenSig = new Set<string>();
     const list: SpotifyTrackItem[] = [];
+    const sigOf = (tr: SpotifyTrackItem) =>
+      `${tr.name.trim().toLowerCase()}::${(tr.artists?.[0]?.name ?? '').trim().toLowerCase()}`;
     for (const tr of raw) {
-      if (tr?.uri && !seen.has(tr.uri)) {
+      if (!tr?.uri) continue;
+      const sig = sigOf(tr);
+      if (!seen.has(tr.uri) && !seenSig.has(sig)) {
         seen.add(tr.uri);
+        seenSig.add(sig);
         list.push(tr);
       }
     }
-    if (playingTrack?.uri && !seen.has(playingTrack.uri)) {
-      seen.add(playingTrack.uri);
-      list.push(playingTrack);
+    if (playingTrack?.uri) {
+      const pSig = sigOf(playingTrack);
+      if (!seen.has(playingTrack.uri) && !seenSig.has(pSig)) {
+        seen.add(playingTrack.uri);
+        seenSig.add(pSig);
+        list.push(playingTrack);
+      }
     }
     return list;
   }, [sourcePool, topTracks, likedTracks, playingTrack]);
@@ -1844,7 +1854,7 @@ export function TierListView({
                             key={opt.label}
                             type="button"
                             onClick={() => {
-                              applyPairwisePreference(target.track, refQuality.track, opt.win);
+                              applyPairwisePreference(target.track, refQuality.track, opt.win, false);
                               setSurveyCount((c) => c + 1);
                               setSurveyNotice(`Đã chấm Độ hay: ${opt.label}`);
                               stepBinaryQuality(opt.win);
@@ -2139,12 +2149,19 @@ export function TierListView({
                   ['indie', 'lo-fi', 'acoustic', 'r&b', 'ballad'].forEach((x) => recSet.add(x));
                 }
                 for (const t of target.mood.tags) recSet.add(t);
-                const recommendedTags = Array.from(recSet)
-                  .filter((g) => !curGenres.includes(g))
-                  .slice(0, 6);
-                const existingPickList = existingLibraryTags
-                  .filter((g) => !recommendedTags.includes(g))
-                  .slice(0, 10);
+                // Full list of all known genres, scored: recommended first, then by library frequency
+                const allCandidates = Array.from(new Set([...recSet, ...existingLibraryTags])).filter(
+                  (g) => !curGenres.includes(g)
+                );
+                const genreFilter = surveyGenreInput.trim().toLowerCase();
+                const scoredGenres = allCandidates
+                  .map((g) => ({
+                    g,
+                    rec: recSet.has(g),
+                    score: (recSet.has(g) ? 1000 : 0) + (freq.get(g) ?? 0),
+                  }))
+                  .filter((x) => !genreFilter || x.g.includes(genreFilter))
+                  .sort((a, b) => b.score - a.score || a.g.localeCompare(b.g));
 
                 return (
                   <div className="p-3.5 rounded-2xl bg-black/30 border border-purple-400/25 space-y-2.5 text-xs">
@@ -2227,31 +2244,13 @@ export function TierListView({
                       )}
                     </div>
 
-                    {/* Recommended Genres */}
-                    {recommendedTags.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] text-amber-300 font-semibold">Gợi ý:</span>
-                        {recommendedTags.map((g) => (
-                          <button
-                            key={g}
-                            type="button"
-                            onClick={() => {
-                              onUpdateArtistGenres(keys, [...curGenres, g]);
-                              setSurveyNotice(`Đã thêm gợi ý "${g}" (đồng bộ Race)`);
-                            }}
-                            className="px-2 py-0.5 rounded-full bg-amber-400/15 hover:bg-amber-400/30 border border-amber-400/30 text-[10px] text-amber-200 cursor-pointer"
-                          >
-                            + {g}
-                          </button>
-                        ))}
+                    {/* ALL genres (recommended first, then by usage count) */}
+                    <div className="space-y-1">
+                      <div className="text-[10px] text-zinc-400">
+                        Tất cả thể loại ({scoredGenres.length}) — <span className="text-amber-300">★ gợi ý</span> xếp trước, sau đó theo số nghệ sĩ đang dùng. Gõ vào ô trên để lọc.
                       </div>
-                    )}
-
-                    {/* Existing Library Genres */}
-                    {existingPickList.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] text-zinc-400">Tag hiện có:</span>
-                        {existingPickList.map((g) => (
+                      <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
+                        {scoredGenres.map(({ g, rec }) => (
                           <button
                             key={g}
                             type="button"
@@ -2259,13 +2258,19 @@ export function TierListView({
                               onUpdateArtistGenres(keys, [...curGenres, g]);
                               setSurveyNotice(`Đã thêm "${g}" (đồng bộ Race)`);
                             }}
-                            className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 cursor-pointer"
+                            className={`px-2 py-0.5 rounded-full text-[10px] cursor-pointer border ${
+                              rec
+                                ? 'bg-amber-400/15 hover:bg-amber-400/30 border-amber-400/35 text-amber-200 font-semibold'
+                                : 'bg-white/5 hover:bg-white/15 border-white/10 text-zinc-300'
+                            }`}
                           >
-                            + {g}
+                            {rec ? '★ ' : '+ '}
+                            {g}
+                            <span className="ml-1 opacity-60">{freq.get(g) ?? 0}</span>
                           </button>
                         ))}
                       </div>
-                    )}
+                    </div>
                   </div>
                 );
               })()}

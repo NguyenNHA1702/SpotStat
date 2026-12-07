@@ -142,7 +142,8 @@ export function scoreToTier(score: number): TrackTier {
 export function applyPairwisePreference(
   trackA: SpotifyTrackItem,
   trackB: SpotifyTrackItem,
-  winner: 'A' | 'B' | 'tie'
+  winner: 'A' | 'B' | 'tie',
+  assignTier = true
 ) {
   const metaA = getTrackUserMeta(trackA);
   const metaB = getTrackUserMeta(trackB);
@@ -156,11 +157,11 @@ export function applyPairwisePreference(
 
   saveTrackUserMeta(trackA, {
     ratingScore: nextA,
-    tier: metaA?.tier ?? scoreToTier(nextA),
+    ...(assignTier ? { tier: metaA?.tier ?? scoreToTier(nextA) } : {}),
   });
   saveTrackUserMeta(trackB, {
     ratingScore: nextB,
-    tier: metaB?.tier ?? scoreToTier(nextB),
+    ...(assignTier ? { tier: metaB?.tier ?? scoreToTier(nextB) } : {}),
   });
 }
 
