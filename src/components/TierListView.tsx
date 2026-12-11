@@ -3,7 +3,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Crosshair,
   Flame,
+  GitBranch,
   GripVertical,
   Minus,
   Play,
@@ -11,6 +13,7 @@ import {
   RotateCcw,
   Scale,
   Search,
+  Sparkles,
   Star,
   Trophy,
   X,
@@ -19,6 +22,15 @@ import type { HistoryStats } from '../types/history';
 import type { SpotifyTrackItem } from '../types/recap';
 import { estimateTrackMood, formatMmSs, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
 import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
+import {
+  CANONICAL_GENRES,
+  getGenreParent,
+  loadGenreParentMap,
+  normalizeGenreName,
+  saveGenreParentMap,
+  suggestTrackGenresFromMetadata,
+} from '../lib/genreOntology';
+import { loadGenreWeights, saveGenreWeights } from '../lib/spotifyApi';
 import {
   applyPairwisePreference,
   applyRelativeEnergyComparison,
@@ -192,12 +204,18 @@ export function TierListView({
   onPlayTrackList,
   onUpdateArtistGenres,
 }: TierListViewProps) {
-  const [subTab, setSubTab] = useState<'quality' | 'intensity' | 'survey'>('quality');
+  const [subTab, setSubTab] = useState<'quality' | 'intensity' | 'matrix' | 'survey'>('quality');
   const [search, setSearch] = useState('');
   const [sourcePool, setSourcePool] = useState<'all' | 'top' | 'liked'>('all');
   const [filterMode, setFilterMode] = useState<'all' | 'calibrated'>('all');
   const [selectedUri, setSelectedUri] = useState<string | null>(null);
   const [tierChipLimit, setTierChipLimit] = useState<Record<string, number>>({});
+
+  // 2D Coordinate Matrix (Mood x Tier) states
+  const [matrixFilter, setMatrixFilter] = useState<'all' | 'ranked' | 'calibrated'>('all');
+  const [matrixGenreFilter, setMatrixGenreFilter] = useState<string>('');
+  const [matrixHoveredUri, setMatrixHoveredUri] = useState<string | null>(null);
+  const [matrixDraggingUri, setMatrixDraggingUri] = useState<string | null>(null);
 
   // Relative Anchor Placement states (no raw numbers needed)
   const [anchorLowUri, setAnchorLowUri] = useState<string>('');
@@ -209,6 +227,7 @@ export function TierListView({
   const [surveyRefQualityUri, setSurveyRefQualityUri] = useState<string>('');
   const [surveyRefIntensityUri, setSurveyRefIntensityUri] = useState<string>('');
   const [surveyCount, setSurveyCount] = useState(0);
+  const [surveyMaxSteps, setSurveyMaxSteps] = useState<number>(7);
   const [surveyQualityStep, setSurveyQualityStep] = useState(0);
   const [surveyIntensityStep, setSurveyIntensityStep] = useState(0);
   const [surveyQualityBounds, setSurveyQualityBounds] = useState<[number, number] | null>(null);
@@ -217,9 +236,12 @@ export function TierListView({
   const [surveyIntensityDone, setSurveyIntensityDone] = useState(false);
   const [surveyNotice, setSurveyNotice] = useState<string | null>(null);
   const [surveyGenreInput, setSurveyGenreInput] = useState('');
+  const [quickConfigGenre, setQuickConfigGenre] = useState<string | null>(null);
+  const [genreParentMap, setGenreParentMap] = useState<Record<string, string | null>>(() =>
+    loadGenreParentMap()
+  );
+  const [genreWeightMap, setGenreWeightMap] = useState(() => loadGenreWeights());
   const surveySeenTargetsRef = useRef<Set<string>>(new Set());
-  const surveySeenQualityRefsRef = useRef<Set<string>>(new Set());
-  const surveySeenIntensityRefsRef = useRef<Set<string>>(new Set());
 
   // Drag-and-drop state
   const [draggedUri, setDraggedUri] = useState<string | null>(null);
@@ -492,6 +514,18 @@ export function TierListView({
           >
             <Flame className="w-3.5 h-3.5" />
             Độ Mạnh + Spectrum ({calibratedCount} đã cân)
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('matrix')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-bold cursor-pointer ${
+              subTab === 'matrix'
+                ? 'bg-purple-400 text-black'
+                : 'text-zinc-300 hover:text-white'
+            }`}
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            Hệ trục Mood × Tier
           </button>
           <button
             type="button"
@@ -1534,8 +1568,431 @@ export function TierListView({
             );
           })()}
         </div>
+      ) : subTab === 'matrix' ? (
+        /* TAB 2D MATRIX: HỆ TRỤC TỌA ĐỘ MOOD (X: 0..100) × TIER (Y: D..S) */
+        (() => {
+          const allLibraryGenres = Array.from(
+            new Set(
+              Object.entries(artistGenresMap)
+                .filter(([k]) => k !== '__genre_weights__')
+                .flatMap(([, arr]) => (arr ?? []).map((g) => g.trim().toLowerCase()).filter(Boolean))
+            )
+          ).sort();
+
+          const q = search.trim().toLowerCase();
+          const matrixItems = enrichedPool.filter((it) => {
+            if (matrixFilter === 'ranked' && !it.meta?.tier) return false;
+            if (matrixFilter === 'calibrated' && !it.isCalibrated) return false;
+            if (matrixGenreFilter && !it.mood.tags.includes(matrixGenreFilter)) return false;
+            if (!q) return true;
+            return (
+              it.track.name.toLowerCase().includes(q) ||
+              (it.track.artists ?? []).some((a) => a.name.toLowerCase().includes(q))
+            );
+          });
+
+          const tierBandTop: Record<TrackTier | 'none', { top: number; height: number }> = {
+            S: { top: 2, height: 17 },
+            A: { top: 20, height: 17 },
+            B: { top: 38, height: 17 },
+            C: { top: 56, height: 17 },
+            D: { top: 74, height: 15 },
+            none: { top: 90, height: 8 },
+          };
+
+          const plotted = matrixItems.slice(0, 220).map((it, idx) => {
+            const band = tierBandTop[it.meta?.tier ?? 'none'];
+            const eloNorm = Math.max(
+              0,
+              Math.min(1, ((it.meta?.ratingScore ?? 1000) - 820) / 420)
+            );
+            // Higher ratingScore -> higher visually (smaller top %)
+            const deterministicOffset = ((idx * 37) % 10) / 10;
+            const yPct = it.meta?.tier
+              ? band.top + (1 - eloNorm) * (band.height - 3) + deterministicOffset * 1.5
+              : band.top + deterministicOffset * 5;
+            const xPct = Math.max(2, Math.min(98, it.effectiveEnergy));
+            return { ...it, xPct, yPct };
+          });
+
+          const quadrants = [
+            {
+              id: 'top-left',
+              title: '🌙 Kiệt tác Sâu lắng',
+              desc: 'Tier S/A • Mood < 58',
+              cls: 'text-indigo-200 bg-indigo-500/15 border-indigo-400/30',
+              list: matrixItems.filter(
+                (x) => (x.meta?.tier === 'S' || x.meta?.tier === 'A') && x.effectiveEnergy < 58
+              ),
+            },
+            {
+              id: 'top-right',
+              title: '🔥 Siêu phẩm Bùng nổ',
+              desc: 'Tier S/A • Mood ≥ 58',
+              cls: 'text-rose-200 bg-rose-500/15 border-rose-400/30',
+              list: matrixItems.filter(
+                (x) => (x.meta?.tier === 'S' || x.meta?.tier === 'A') && x.effectiveEnergy >= 58
+              ),
+            },
+            {
+              id: 'bot-left',
+              title: '🫧 Nhạc nền / Thư giãn',
+              desc: 'Tier B/C/D • Mood < 58',
+              cls: 'text-cyan-200 bg-cyan-500/15 border-cyan-400/30',
+              list: matrixItems.filter(
+                (x) => (!x.meta?.tier || ['B', 'C', 'D'].includes(x.meta.tier)) && x.effectiveEnergy < 58
+              ),
+            },
+            {
+              id: 'bot-right',
+              title: '⚡ Cháy / Khuấy động',
+              desc: 'Tier B/C/D • Mood ≥ 58',
+              cls: 'text-amber-200 bg-amber-500/15 border-amber-400/30',
+              list: matrixItems.filter(
+                (x) => (!x.meta?.tier || ['B', 'C', 'D'].includes(x.meta.tier)) && x.effectiveEnergy >= 58
+              ),
+            },
+          ];
+
+          const applyCanvasCoordinates = (uri: string, rect: DOMRect, clientX: number, clientY: number) => {
+            const found = trackByUri.get(uri);
+            if (!found) return;
+            const xRatio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+            const yRatio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+            const yPct = yRatio * 100;
+            const nextEnergy = clampEnergy(xRatio * 100);
+            let nextTier: TrackTier = 'B';
+            let bandFrac = 0.5;
+            if (yPct < 19) {
+              nextTier = 'S';
+              bandFrac = 1 - yPct / 19;
+            } else if (yPct < 37) {
+              nextTier = 'A';
+              bandFrac = 1 - (yPct - 19) / 18;
+            } else if (yPct < 55) {
+              nextTier = 'B';
+              bandFrac = 1 - (yPct - 37) / 18;
+            } else if (yPct < 73) {
+              nextTier = 'C';
+              bandFrac = 1 - (yPct - 55) / 18;
+            } else {
+              nextTier = 'D';
+              bandFrac = 1 - Math.min(1, (yPct - 73) / 17);
+            }
+            const nextScore = Math.round(900 + Math.max(0, Math.min(1, bandFrac)) * 320);
+            saveTrackUserMeta(found.track, {
+              tier: nextTier,
+              ratingScore: nextScore,
+              manualEnergy: nextEnergy,
+              manualMood: nextEnergy >= 68 ? 'peak' : nextEnergy >= 42 ? 'mid' : 'chill',
+            });
+            setSelectedUri(found.track.uri);
+          };
+
+          const hoveredItem = matrixHoveredUri ? trackByUri.get(matrixHoveredUri) : null;
+
+          return (
+            <div className="space-y-4">
+              {/* Filter & Quadrant Play Strip */}
+              <div className="p-3.5 rounded-2xl glass-card flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 bg-black/40 p-1 rounded-full">
+                    {(
+                      [
+                        { id: 'all', label: `Tất cả (${enrichedPool.length})` },
+                        { id: 'ranked', label: `Đã xếp Tier (${qualityRankedCount})` },
+                        { id: 'calibrated', label: `Đã cân Mood (${calibratedCount})` },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setMatrixFilter(m.id)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer ${
+                          matrixFilter === m.id
+                            ? 'bg-purple-400 text-black'
+                            : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <select
+                    value={matrixGenreFilter}
+                    onChange={(e) => setMatrixGenreFilter(e.target.value)}
+                    className="bg-black/50 border border-white/15 rounded-full px-3 py-1 text-[11px] text-white"
+                  >
+                    <option value="">Tất cả thể loại</option>
+                    {allLibraryGenres.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="text-[11px] text-zinc-400">
+                  Kéo thả chấm bài hát trên hệ trục hoặc chọn bài rồi <span className="text-purple-300 font-semibold">Shift + Click</span> lên đồ thị để đặt cả <span className="text-white font-semibold">Mood (X)</span> &amp; <span className="text-amber-300 font-semibold">Tier (Y)</span>!
+                </div>
+              </div>
+
+              {/* Quick Quadrant Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {quadrants.map((qInfo) => (
+                  <div
+                    key={qInfo.id}
+                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${qInfo.cls}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-black truncate">{qInfo.title}</div>
+                      <div className="text-[10px] opacity-80">
+                        {qInfo.desc} • {qInfo.list.length} bài
+                      </div>
+                    </div>
+                    {qInfo.list.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPlayTrackList(
+                            qInfo.list.map((x) => x.track.uri),
+                            qInfo.title
+                          )
+                        }
+                        className="p-1.5 rounded-full bg-black/30 hover:bg-black/50 text-white cursor-pointer shrink-0"
+                        title={`Phát ${qInfo.list.length} bài góc này`}
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* 2D Coordinate Plane */}
+              <div className="p-4 rounded-2xl glass-card space-y-2">
+                <div className="flex items-center justify-between text-xs min-h-[24px]">
+                  <span className="font-bold text-purple-300">
+                    Đang hiển thị {plotted.length}
+                    {matrixItems.length > 220 ? `/${matrixItems.length}` : ''} bài trên hệ trục
+                  </span>
+                  {hoveredItem ? (
+                    <span className="text-white font-semibold truncate max-w-md">
+                      {hoveredItem.track.name} •{' '}
+                      <span className="text-amber-300">
+                        Tier {hoveredItem.meta?.tier ?? '—'}
+                      </span>{' '}
+                      • <span className="text-cyan-300">Mood {hoveredItem.effectiveEnergy}/100</span>
+                    </span>
+                  ) : (
+                    <span className="text-zinc-500 text-[11px]">
+                      Rê vào ảnh bài hát để soi • Kéo thả để di chuyển tọa độ
+                    </span>
+                  )}
+                </div>
+
+                <div className="relative flex gap-2">
+                  {/* Y Axis Labels (Tier S -> D) */}
+                  <div className="w-8 shrink-0 relative h-[460px] text-[11px] font-black select-none">
+                    <div className="absolute top-[7%] inset-x-0 text-center text-amber-300">S</div>
+                    <div className="absolute top-[26%] inset-x-0 text-center text-rose-300">A</div>
+                    <div className="absolute top-[44%] inset-x-0 text-center text-cyan-300">B</div>
+                    <div className="absolute top-[62%] inset-x-0 text-center text-emerald-300">C</div>
+                    <div className="absolute top-[79%] inset-x-0 text-center text-zinc-400">D</div>
+                    <div className="absolute top-[92%] inset-x-0 text-center text-zinc-600 text-[9px]">—</div>
+                  </div>
+
+                  {/* Interactive 2D Plot Area */}
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const uri = e.dataTransfer.getData('text/plain') || matrixDraggingUri;
+                      setMatrixDraggingUri(null);
+                      if (!uri) return;
+                      applyCanvasCoordinates(
+                        uri,
+                        e.currentTarget.getBoundingClientRect(),
+                        e.clientX,
+                        e.clientY
+                      );
+                    }}
+                    onClick={(e) => {
+                      if (e.shiftKey && selectedUri) {
+                        applyCanvasCoordinates(
+                          selectedUri,
+                          e.currentTarget.getBoundingClientRect(),
+                          e.clientX,
+                          e.clientY
+                        );
+                      }
+                    }}
+                    className="relative flex-1 h-[460px] rounded-2xl border border-white/15 bg-gradient-to-tr from-indigo-950/35 via-black/45 to-rose-950/35 overflow-hidden select-none"
+                  >
+                    {/* Tier Horizontal Grid Bands */}
+                    <div className="absolute inset-x-0 top-0 h-[19%] border-b border-dashed border-amber-400/20 bg-amber-500/[0.03] pointer-events-none" />
+                    <div className="absolute inset-x-0 top-[19%] h-[18%] border-b border-dashed border-rose-400/15 pointer-events-none" />
+                    <div className="absolute inset-x-0 top-[37%] h-[18%] border-b border-dashed border-cyan-400/15 pointer-events-none" />
+                    <div className="absolute inset-x-0 top-[55%] h-[18%] border-b border-dashed border-emerald-400/15 pointer-events-none" />
+                    <div className="absolute inset-x-0 top-[73%] h-[17%] border-b border-white/10 pointer-events-none" />
+
+                    {/* Mood Vertical Zone Lines (28 / 48 / 58 center / 68 / 85) */}
+                    {[28, 48, 58, 68, 85].map((pct) => (
+                      <div
+                        key={pct}
+                        style={{ left: `${pct}%` }}
+                        className={`absolute inset-y-0 border-l pointer-events-none ${
+                          pct === 58
+                            ? 'border-white/25'
+                            : 'border-dashed border-white/[0.07]'
+                        }`}
+                      />
+                    ))}
+
+                    {/* Subtle Corner Watermarks */}
+                    <div className="absolute top-2 left-3 text-[10px] font-bold text-indigo-300/60 pointer-events-none">
+                      🌙 Kiệt tác Sâu lắng
+                    </div>
+                    <div className="absolute top-2 right-3 text-[10px] font-bold text-rose-300/70 pointer-events-none">
+                      🔥 Siêu phẩm Bùng nổ
+                    </div>
+                    <div className="absolute bottom-2 left-3 text-[10px] font-bold text-zinc-500 pointer-events-none">
+                      0 • Trầm lắng
+                    </div>
+                    <div className="absolute bottom-2 right-3 text-[10px] font-bold text-rose-400/70 pointer-events-none">
+                      Cực cháy • 100
+                    </div>
+
+                    {/* Plotted Track Dots */}
+                    {plotted.map((it) => {
+                      const isSel = selectedUri === it.track.uri;
+                      const isPlaying = playingTrack?.uri === it.track.uri;
+                      const img = it.track.album?.images?.[0]?.url;
+                      return (
+                        <button
+                          key={it.track.uri}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => {
+                            setMatrixDraggingUri(it.track.uri);
+                            e.dataTransfer.setData('text/plain', it.track.uri);
+                          }}
+                          onDragEnd={() => setMatrixDraggingUri(null)}
+                          onMouseEnter={() => setMatrixHoveredUri(it.track.uri)}
+                          onMouseLeave={() => setMatrixHoveredUri(null)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedUri(it.track.uri);
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            onPlayTrack(it.track.uri);
+                          }}
+                          style={{ left: `${it.xPct}%`, top: `${it.yPct}%` }}
+                          title={`${it.track.name} — Tier ${it.meta?.tier ?? '—'} • Mood ${it.effectiveEnergy}/100`}
+                          className={`absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full border-2 shadow-md transition-transform cursor-grab active:cursor-grabbing overflow-hidden flex items-center justify-center text-[9px] font-black ${
+                            isSel
+                              ? 'scale-125 border-white ring-2 ring-purple-400 z-30'
+                              : isPlaying
+                                ? 'scale-110 border-emerald-400 z-20'
+                                : it.isCalibrated
+                                  ? 'border-cyan-300/80 hover:scale-125 hover:z-30 z-10'
+                                  : 'border-white/40 opacity-80 hover:opacity-100 hover:scale-125 hover:z-30'
+                          }`}
+                        >
+                          {img ? (
+                            <img
+                              src={img}
+                              alt={it.track.name}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover pointer-events-none"
+                            />
+                          ) : (
+                            <span className="bg-zinc-800 w-full h-full flex items-center justify-center text-white">
+                              {it.track.name.slice(0, 2)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* X Axis Scale Legend */}
+                <div className="pl-10 flex items-center justify-between text-[10px] text-zinc-400 font-semibold">
+                  <span>0 (D: Siêu trầm)</span>
+                  <span>28 (C: Nhẹ)</span>
+                  <span>48 (B: Vừa)</span>
+                  <span>68 (A: Mạnh)</span>
+                  <span>85–100 (S: Cực cháy)</span>
+                </div>
+              </div>
+
+              {/* Selected Track Quick Axis Inspector */}
+              {selectedItem && (
+                <div className="p-3.5 rounded-2xl glass-card border border-purple-400/35 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {selectedItem.track.album?.images?.[0]?.url && (
+                      <img
+                        src={selectedItem.track.album.images[0].url}
+                        alt={selectedItem.track.name}
+                        className="w-11 h-11 rounded-lg object-cover shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">{selectedItem.track.name}</div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        {(selectedItem.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
+                        <span className="text-amber-300 font-bold">
+                          Tier {selectedItem.meta?.tier ?? '—'}
+                        </span>{' '}
+                        • <span className="text-cyan-300 font-bold">Mood {selectedItem.effectiveEnergy}/100</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onPlayTrack(selectedItem.track.uri)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white text-black font-bold cursor-pointer"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      Phát
+                    </button>
+                    <div className="flex items-center gap-1">
+                      {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => saveTrackUserMeta(selectedItem.track, { tier: t })}
+                          className={`w-6 h-6 rounded-md font-black text-[10px] cursor-pointer ${
+                            selectedItem.meta?.tier === t
+                              ? 'bg-amber-400 text-black'
+                              : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                          }`}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={selectedItem.effectiveEnergy}
+                      onChange={(e) => setTrackEnergy(selectedItem.track, Number(e.target.value))}
+                      className="w-28 accent-cyan-400 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()
       ) : (
-        /* TAB 3: SONG SURVEY (BINARY SEARCH BOUNDARY SURVEY ON SURVEYED ANCHORS ONLY, 1..5 STEPS) */
+        /* TAB 4: SONG SURVEY (BINARY SEARCH BOUNDARY SURVEY, 7 LEVELS & METADATA GENRE CONFIG) */
         (() => {
           const surveyPool = enrichedPool;
           const pickFrom = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
@@ -1562,8 +2019,8 @@ export function TierListView({
             .filter((x) => x.track.uri !== targetUri && x.isCalibrated)
             .sort((a, b) => a.effectiveEnergy - b.effectiveEnergy);
 
-          const maxQSteps = Math.min(5, qualityAnchors.length);
-          const maxISteps = Math.min(5, intensityAnchors.length);
+          const maxQSteps = Math.min(surveyMaxSteps, qualityAnchors.length);
+          const maxISteps = Math.min(surveyMaxSteps, intensityAnchors.length);
 
           const qLo = surveyQualityBounds ? Math.max(0, surveyQualityBounds[0]) : 0;
           const qHi = surveyQualityBounds
@@ -1623,8 +2080,7 @@ export function TierListView({
             }
 
             surveySeenTargetsRef.current.add(chosen.track.uri);
-            surveySeenQualityRefsRef.current.clear();
-            surveySeenIntensityRefsRef.current.clear();
+            setQuickConfigGenre(null);
 
             const nextQAnchors = surveyPool
               .filter((x) => x.track.uri !== chosen.track.uri && Boolean(x.meta?.tier))
@@ -1803,9 +2259,26 @@ export function TierListView({
                     <span className="px-2 py-0.5 rounded-full bg-cyan-400/20 border border-cyan-300/35 text-cyan-200 text-[11px] font-mono">
                       Mood {surveyIntensityStep}/{maxISteps}
                     </span>
+                    <span className="inline-flex items-center gap-1 bg-black/40 border border-white/10 rounded-full p-0.5 text-[10px]">
+                      <span className="text-zinc-400 px-1.5">Số mốc tối đa:</span>
+                      {[3, 5, 7, 10].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setSurveyMaxSteps(n)}
+                          className={`px-2 py-0.5 rounded-full font-bold cursor-pointer ${
+                            surveyMaxSteps === n
+                              ? 'bg-cyan-400 text-black'
+                              : 'text-zinc-300 hover:bg-white/10'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </span>
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    Chỉ lấy các bài đã survey/đã cân làm mốc để tìm biên nhị phân (tối thiểu 1, tối đa 5 bài). Nếu chưa có bài mốc nào, xếp Tier trực tiếp ở mục 3 rồi Skip!
+                    7 mức độ chấm chi tiết hơn trên từng mốc (tìm biên nhị phân tới tối đa {surveyMaxSteps} vòng). Nếu chưa có bài mốc nào, xếp nhanh bên dưới hoặc Skip!
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1961,23 +2434,32 @@ export function TierListView({
                         {renderTrackBadges(refQuality)}
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-1.5 text-[11px]">
                         {[
-                          { label: 'Hay hơn hẳn', win: 'A' as const, cls: 'bg-amber-400/25 border-amber-300/50 text-amber-100' },
-                          { label: 'Hay hơn chút', win: 'A' as const, cls: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200' },
-                          { label: 'Ngang nhau', win: 'tie' as const, cls: 'bg-white/10 border-white/20 text-white' },
-                          { label: 'Kém hơn', win: 'B' as const, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
+                          { label: 'Hay hơn hẳn', win: 'A' as const, margin: 3 as const, cls: 'bg-amber-400/30 border-amber-300/60 text-amber-100' },
+                          { label: 'Hay hơn', win: 'A' as const, margin: 2 as const, cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200' },
+                          { label: 'Nhỉnh chút', win: 'A' as const, margin: 1 as const, cls: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200' },
+                          { label: 'Ngang nhau', win: 'tie' as const, margin: 2 as const, cls: 'bg-white/10 border-white/25 text-white' },
+                          { label: 'Kém chút', win: 'B' as const, margin: 1 as const, cls: 'bg-sky-500/15 border-sky-400/35 text-sky-200' },
+                          { label: 'Kém hơn', win: 'B' as const, margin: 2 as const, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
+                          { label: 'Kém hẳn', win: 'B' as const, margin: 3 as const, cls: 'bg-rose-600/30 border-rose-400/60 text-rose-100' },
                         ].map((opt) => (
                           <button
                             key={opt.label}
                             type="button"
                             onClick={() => {
-                              applyPairwisePreference(target.track, refQuality.track, opt.win, false);
+                              applyPairwisePreference(
+                                target.track,
+                                refQuality.track,
+                                opt.win,
+                                false,
+                                opt.margin
+                              );
                               setSurveyCount((c) => c + 1);
                               setSurveyNotice(`Đã chấm Độ hay: ${opt.label}`);
                               stepBinaryQuality(opt.win);
                             }}
-                            className={`py-2 px-2 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                            className={`py-2 px-1.5 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
                           >
                             {opt.label}
                           </button>
@@ -2146,13 +2628,15 @@ export function TierListView({
                         {renderTrackBadges(refIntensity)}
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-1.5 text-[11px]">
                         {[
-                          { label: 'Mạnh hơn hẳn', delta: 15, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
-                          { label: 'Mạnh hơn', delta: 7, cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200' },
-                          { label: 'Ngang lực', delta: 0, cls: 'bg-white/10 border-white/20 text-white' },
-                          { label: 'Nhẹ hơn', delta: -7, cls: 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' },
-                          { label: 'Nhẹ hơn hẳn', delta: -15, cls: 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200' },
+                          { label: 'Cực mạnh (+24)', delta: 24, cls: 'bg-fuchsia-500/25 border-fuchsia-400/50 text-fuchsia-100' },
+                          { label: 'Mạnh hơn (+14)', delta: 14, cls: 'bg-rose-500/20 border-rose-400/45 text-rose-200' },
+                          { label: 'Nhỉnh hơn (+6)', delta: 6, cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200' },
+                          { label: 'Ngang lực (0)', delta: 0, cls: 'bg-white/10 border-white/25 text-white' },
+                          { label: 'Nhẹ chút (-6)', delta: -6, cls: 'bg-teal-500/20 border-teal-400/40 text-teal-200' },
+                          { label: 'Nhẹ hơn (-14)', delta: -14, cls: 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' },
+                          { label: 'Nhẹ hẳn (-24)', delta: -24, cls: 'bg-indigo-500/25 border-indigo-400/50 text-indigo-200' },
                         ].map((opt) => (
                           <button
                             key={opt.label}
@@ -2168,7 +2652,7 @@ export function TierListView({
                               setSurveyNotice(`Đã cân Độ mạnh: ${opt.label}`);
                               stepBinaryIntensity(opt.delta);
                             }}
-                            className={`py-2 px-1.5 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
+                            className={`py-2 px-1 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
                           >
                             {opt.label}
                           </button>
@@ -2225,7 +2709,7 @@ export function TierListView({
                   </div>
                 </div>
               </div>
-              {/* Question 4: Edit Artist Genres (Existing tags, Recommended tags, or New tag -> propagates to Bar Chart Race) */}
+              {/* Question 4: Metadata-backed Genre Suggestions (including New Genres) & Quick Branch Config */}
               {onUpdateArtistGenres && (() => {
                 const primary = target.track.artists?.[0];
                 const keys = (target.track.artists ?? [])
@@ -2236,7 +2720,6 @@ export function TierListView({
                   (primary?.id ? artistGenresMap[primary.id] : undefined) ??
                   [];
 
-                // Count existing genres across library
                 const freq = new Map<string, number>();
                 Object.entries(artistGenresMap).forEach(([k, arr]) => {
                   if (k === '__genre_weights__') return;
@@ -2245,49 +2728,75 @@ export function TierListView({
                     if (gl) freq.set(gl, (freq.get(gl) ?? 0) + 1);
                   });
                 });
+                const existingSystemSet = new Set(freq.keys());
                 const existingLibraryTags = Array.from(freq.entries())
                   .sort((a, b) => b[1] - a[1])
                   .map(([g]) => g)
                   .filter((g) => !curGenres.includes(g));
 
-                // Recommend related genres from current genres / BPM / mood
-                const recSet = new Set<string>();
-                const has = (kw: string) => curGenres.some((g) => g.includes(kw));
-                if (has('j-pop') || has('anime') || has('vocaloid')) {
-                  ['vocaloid', 'j-pop', 'j-rock', 'anime', 'electronic'].forEach((x) => recSet.add(x));
-                }
-                if (has('rock') || has('metal')) {
-                  ['rock', 'hard rock', 'alternative', 'metal', 'indie rock'].forEach((x) => recSet.add(x));
-                }
-                if (has('pop') || has('v-pop')) {
-                  ['pop', 'v-pop', 'indie pop', 'synthpop', 'r&b'].forEach((x) => recSet.add(x));
-                }
-                if ((target.mood.bpm ?? 0) >= 132 || target.effectiveEnergy >= 72) {
-                  ['edm', 'electronic', 'dance', 'hyperpop', 'drum and bass'].forEach((x) => recSet.add(x));
-                } else if (target.effectiveEnergy <= 45) {
-                  ['indie', 'lo-fi', 'acoustic', 'r&b', 'ballad'].forEach((x) => recSet.add(x));
-                }
-                for (const t of target.mood.tags) recSet.add(t);
-                // Full list of all known genres, scored: recommended first, then by library frequency
-                const allCandidates = Array.from(new Set([...recSet, ...existingLibraryTags])).filter(
-                  (g) => !curGenres.includes(g)
+                const metadataSuggestions = suggestTrackGenresFromMetadata(
+                  target.track,
+                  artistGenresMap,
+                  {
+                    bpm: target.mood.bpm,
+                    energy: target.effectiveEnergy,
+                    existingSystemGenres: existingSystemSet,
+                    parentOverrides: genreParentMap,
+                  }
                 );
+                const metaRecMap = new Map(metadataSuggestions.map((s) => [s.genre, s]));
+
+                const allParentOptions = Array.from(
+                  new Set([
+                    ...CANONICAL_GENRES.filter((c) => c.parent === null).map((c) => c.id),
+                    ...existingSystemSet,
+                  ])
+                )
+                  .filter((g) => g !== quickConfigGenre)
+                  .sort();
+
                 const genreFilter = surveyGenreInput.trim().toLowerCase();
-                const scoredGenres = allCandidates
-                  .map((g) => ({
-                    g,
-                    rec: recSet.has(g),
-                    score: (recSet.has(g) ? 1000 : 0) + (freq.get(g) ?? 0),
-                  }))
+                const combinedGenres = Array.from(
+                  new Set([
+                    ...metadataSuggestions.map((s) => s.genre),
+                    ...existingLibraryTags,
+                  ])
+                )
+                  .filter((g) => !curGenres.includes(g))
+                  .map((g) => {
+                    const m = metaRecMap.get(g);
+                    return {
+                      g,
+                      rec: Boolean(m),
+                      isNew: Boolean(m?.isNewToSystem ?? !existingSystemSet.has(g)),
+                      reason: m?.reason ?? '',
+                      score: (m ? 1000 + m.score : 0) + (freq.get(g) ?? 0),
+                    };
+                  })
                   .filter((x) => !genreFilter || x.g.includes(genreFilter))
                   .sort((a, b) => b.score - a.score || a.g.localeCompare(b.g));
+
+                const addAndOptionallyConfigBranch = (rawTag: string) => {
+                  const val = normalizeGenreName(rawTag) || rawTag.trim().toLowerCase();
+                  if (!val) return;
+                  if (!curGenres.includes(val)) {
+                    onUpdateArtistGenres(keys, [...curGenres, val]);
+                  }
+                  const wasNew = !existingSystemSet.has(val);
+                  if (wasNew) {
+                    setQuickConfigGenre(val);
+                    setSurveyNotice(`Đã thêm thể loại MỚI "${val}" — cấu hình nhánh nhanh bên dưới!`);
+                  } else {
+                    setSurveyNotice(`Đã thêm "${val}" (đồng bộ Race)`);
+                  }
+                };
 
                 return (
                   <div className="p-3.5 rounded-2xl bg-black/30 border border-purple-400/25 space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-purple-300 font-bold">
-                          4. Sửa Thể loại Nghệ sĩ (ảnh hưởng cả Bar Chart Race):
+                          4. Thể loại &amp; Nhánh (Metadata + Đồng bộ Race):
                         </span>
                         {target.isCalibrated && (
                           <button
@@ -2310,11 +2819,8 @@ export function TierListView({
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
-                          const val = surveyGenreInput.trim().toLowerCase();
-                          if (!val) return;
-                          onUpdateArtistGenres(keys, [...curGenres, val]);
+                          addAndOptionallyConfigBranch(surveyGenreInput);
                           setSurveyGenreInput('');
-                          setSurveyNotice(`Đã thêm thể loại "${val}" (đồng bộ Race)`);
                         }}
                         className="inline-flex items-center gap-1"
                       >
@@ -2322,8 +2828,8 @@ export function TierListView({
                           type="text"
                           value={surveyGenreInput}
                           onChange={(e) => setSurveyGenreInput(e.target.value)}
-                          placeholder="+ nhập tag mới..."
-                          className="w-40 bg-black/50 border border-white/15 rounded-full px-2.5 py-0.5 text-[11px] text-white focus:outline-none focus:border-purple-400"
+                          placeholder="+ nhập tag mới hoặc lọc..."
+                          className="w-44 bg-black/50 border border-white/15 rounded-full px-2.5 py-0.5 text-[11px] text-white focus:outline-none focus:border-purple-400"
                         />
                         <button
                           type="submit"
@@ -2334,7 +2840,7 @@ export function TierListView({
                       </form>
                     </div>
 
-                    {/* Current Genres */}
+                    {/* Current Genres (with quick Branch Config button on each pill) */}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[10px] text-zinc-400">Hiện tại:</span>
                       {curGenres.length === 0 ? (
@@ -2346,6 +2852,16 @@ export function TierListView({
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/25 border border-purple-400/45 text-[10px] text-purple-100 font-semibold"
                           >
                             {g}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQuickConfigGenre((prev) => (prev === g ? null : g))
+                              }
+                              className="hover:text-cyan-300 cursor-pointer"
+                              title="Cấu hình nhánh cha & tỉ lệ % cho thể loại này"
+                            >
+                              <GitBranch className="w-2.5 h-2.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -2363,29 +2879,192 @@ export function TierListView({
                       )}
                     </div>
 
-                    {/* ALL genres (recommended first, then by usage count) */}
+                    {/* Metadata-Inferred Suggestions (highlighted New-to-System tags) */}
+                    {metadataSuggestions.length > 0 && (
+                      <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/25 space-y-1.5">
+                        <div className="text-[10px] font-bold text-emerald-300 flex items-center gap-1">
+                          <Sparkles className="w-3 h-3" />
+                          Đề xuất từ Metadata bài hát (bấm để thêm — nhãn MỚI sẽ mở Cấu hình nhánh nhanh):
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {metadataSuggestions.slice(0, 10).map((s) => (
+                            <button
+                              key={s.genre}
+                              type="button"
+                              onClick={() => addAndOptionallyConfigBranch(s.genre)}
+                              title={s.reason}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                s.isNewToSystem
+                                  ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/50 text-emerald-100 font-bold'
+                                  : 'bg-amber-400/15 hover:bg-amber-400/30 border-amber-400/40 text-amber-200 font-semibold'
+                              }`}
+                            >
+                              <span>+ {s.genre}</span>
+                              {s.isNewToSystem && (
+                                <span className="px-1 rounded bg-emerald-400 text-black text-[9px] font-black">
+                                  MỚI
+                                </span>
+                              )}
+                              <span className="opacity-70 font-normal hidden sm:inline">
+                                ({s.reason.split('•')[0].trim()})
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Quick Branch Config for Newly Added or Selected Genre */}
+                    {quickConfigGenre && (() => {
+                      const activeParent =
+                        getGenreParent(quickConfigGenre, genreParentMap) ?? '';
+                      const curWeights = genreWeightMap[quickConfigGenre];
+                      return (
+                        <div className="p-2.5 rounded-xl bg-cyan-500/[0.08] border border-cyan-400/35 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-black text-cyan-200 flex items-center gap-1">
+                              <GitBranch className="w-3.5 h-3.5" />
+                              Cấu hình nhánh nhanh: &quot;{quickConfigGenre}&quot;
+                            </span>
+                            <label className="inline-flex items-center gap-1 text-zinc-300">
+                              <span>Nhánh cha:</span>
+                              <select
+                                value={activeParent}
+                                onChange={(e) => {
+                                  const nextParent = e.target.value || null;
+                                  const nextMap = {
+                                    ...genreParentMap,
+                                    [quickConfigGenre]: nextParent,
+                                  };
+                                  setGenreParentMap(nextMap);
+                                  saveGenreParentMap(nextMap);
+                                  setSurveyNotice(
+                                    nextParent
+                                      ? `Đã gắn "${quickConfigGenre}" vào nhánh "${nextParent}"`
+                                      : `Đã đặt "${quickConfigGenre}" làm nhánh Gốc (Root)`
+                                  );
+                                }}
+                                className="bg-black/60 border border-white/15 rounded-full px-2 py-0.5 text-[11px] text-white"
+                              >
+                                <option value="">Nhánh Gốc (Root)</option>
+                                {allParentOptions.map((p) => (
+                                  <option key={p} value={p}>
+                                    {p}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+
+                            {activeParent && (
+                              <div className="inline-flex items-center gap-1">
+                                <span className="text-zinc-400 text-[10px]">Tỉ lệ Race:</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextW = { ...genreWeightMap };
+                                    delete nextW[quickConfigGenre];
+                                    setGenreWeightMap(nextW);
+                                    saveGenreWeights(nextW);
+                                    setSurveyNotice(`"${quickConfigGenre}" tính 100% độc lập`);
+                                  }}
+                                  className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                    !curWeights
+                                      ? 'bg-cyan-400 text-black border-cyan-300 font-bold'
+                                      : 'bg-white/5 border-white/10 text-zinc-300'
+                                  }`}
+                                >
+                                  100% riêng
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextW = {
+                                      ...genreWeightMap,
+                                      [quickConfigGenre]: [
+                                        { target: quickConfigGenre, pct: 60 },
+                                        { target: activeParent, pct: 40 },
+                                      ],
+                                    };
+                                    setGenreWeightMap(nextW);
+                                    saveGenreWeights(nextW);
+                                    onUpdateArtistGenres(keys, curGenres);
+                                    setSurveyNotice(
+                                      `Đã chia "${quickConfigGenre}" = 60% + 40% ${activeParent}!`
+                                    );
+                                  }}
+                                  className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                    curWeights?.[0]?.pct === 60
+                                      ? 'bg-emerald-400 text-black border-emerald-300 font-bold'
+                                      : 'bg-white/5 border-white/10 text-zinc-300'
+                                  }`}
+                                >
+                                  60% + 40% {activeParent}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextW = {
+                                      ...genreWeightMap,
+                                      [quickConfigGenre]: [
+                                        { target: quickConfigGenre, pct: 50 },
+                                        { target: activeParent, pct: 50 },
+                                      ],
+                                    };
+                                    setGenreWeightMap(nextW);
+                                    saveGenreWeights(nextW);
+                                    onUpdateArtistGenres(keys, curGenres);
+                                    setSurveyNotice(
+                                      `Đã chia "${quickConfigGenre}" = 50% + 50% ${activeParent}!`
+                                    );
+                                  }}
+                                  className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                    curWeights?.[0]?.pct === 50
+                                      ? 'bg-emerald-400 text-black border-emerald-300 font-bold'
+                                      : 'bg-white/5 border-white/10 text-zinc-300'
+                                  }`}
+                                >
+                                  50% / 50%
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setQuickConfigGenre(null)}
+                            className="p-1 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })()}
+
+                    {/* ALL genres (metadata/recommended first, then by usage count) */}
                     <div className="space-y-1">
                       <div className="text-[10px] text-zinc-400">
-                        Tất cả thể loại ({scoredGenres.length}) — <span className="text-amber-300">★ gợi ý</span> xếp trước, sau đó theo số nghệ sĩ đang dùng. Gõ vào ô trên để lọc.
+                        Tất cả thể loại ({combinedGenres.length}) — <span className="text-amber-300">★ gợi ý</span> xếp trước, sau đó theo số nghệ sĩ đang dùng. Gõ vào ô trên để lọc.
                       </div>
                       <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
-                        {scoredGenres.map(({ g, rec }) => (
+                        {combinedGenres.map(({ g, rec, isNew }) => (
                           <button
                             key={g}
                             type="button"
-                            onClick={() => {
-                              onUpdateArtistGenres(keys, [...curGenres, g]);
-                              setSurveyNotice(`Đã thêm "${g}" (đồng bộ Race)`);
-                            }}
+                            onClick={() => addAndOptionallyConfigBranch(g)}
                             className={`px-2 py-0.5 rounded-full text-[10px] cursor-pointer border ${
-                              rec
-                                ? 'bg-amber-400/15 hover:bg-amber-400/30 border-amber-400/35 text-amber-200 font-semibold'
-                                : 'bg-white/5 hover:bg-white/15 border-white/10 text-zinc-300'
+                              isNew
+                                ? 'bg-emerald-500/15 hover:bg-emerald-500/30 border-emerald-400/35 text-emerald-200 font-semibold'
+                                : rec
+                                  ? 'bg-amber-400/15 hover:bg-amber-400/30 border-amber-400/35 text-amber-200 font-semibold'
+                                  : 'bg-white/5 hover:bg-white/15 border-white/10 text-zinc-300'
                             }`}
                           >
                             {rec ? '★ ' : '+ '}
                             {g}
-                            <span className="ml-1 opacity-60">{freq.get(g) ?? 0}</span>
+                            {isNew ? (
+                              <span className="ml-1 text-[9px] text-emerald-300 font-bold">MỚI</span>
+                            ) : (
+                              <span className="ml-1 opacity-60">{freq.get(g) ?? 0}</span>
+                            )}
                           </button>
                         ))}
                       </div>

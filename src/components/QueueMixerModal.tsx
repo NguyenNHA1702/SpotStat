@@ -33,10 +33,11 @@ import {
 } from 'lucide-react';
 import type { AuthTokens } from '../types/spotify';
 import type { HistoryStats } from '../types/history';
-import type { SpotifyPlaylistItem, SpotifyTrackItem } from '../types/recap';
+import type { SpotifyArtistItem, SpotifyPlaylistItem, SpotifyTrackItem } from '../types/recap';
 import {
   addTracksToPlaylist,
   createPlaylist,
+  fetchArtistsTopTracksBatch,
   fetchCurrentUser,
   fetchPlaylistTracks,
   playTrackUris,
@@ -79,6 +80,7 @@ interface QueueMixerModalProps {
   tokens: AuthTokens;
   playlists: SpotifyPlaylistItem[];
   topTracks: SpotifyTrackItem[];
+  topArtists?: SpotifyArtistItem[];
   likedTracks?: SpotifyTrackItem[];
   playingTrack?: SpotifyTrackItem | null;
   pinnedPlaylistIds?: Set<string>;
@@ -98,6 +100,7 @@ export function QueueMixerModal({
   tokens,
   playlists,
   topTracks,
+  topArtists = [],
   likedTracks = [],
   playingTrack = null,
   pinnedPlaylistIds,
@@ -110,6 +113,9 @@ export function QueueMixerModal({
 }: QueueMixerModalProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [includeTopTracks, setIncludeTopTracks] = useState(false);
+  const [includeArtistTopSongs, setIncludeArtistTopSongs] = useState(false);
+  const [fetchedArtistTopSongs, setFetchedArtistTopSongs] = useState<SpotifyTrackItem[]>([]);
+  const [loadingArtistTopSongs, setLoadingArtistTopSongs] = useState(false);
   const [includeLikedSongs, setIncludeLikedSongs] = useState(false);
   const [plFilter, setPlFilter] = useState('');
 
@@ -279,12 +285,112 @@ export function QueueMixerModal({
     );
   }
 
+  const effectiveTopArtists = useMemo(() => {
+    if (topArtists.length > 0) return topArtists.slice(0, 20);
+    // Fallback derive from topTracks + historyStats if topArtists prop empty
+    return (historyStats?.topArtists ?? []).slice(0, 20).map((a, idx) => ({
+      id: `local-artist-${idx}`,
+      uri: '',
+      name: a.name,
+      genres: [],
+      popularity: 0,
+      followers: { total: 0 },
+      external_urls: { spotify: '' },
+      images: [],
+    })) as SpotifyArtistItem[];
+  }, [topArtists, historyStats?.topArtists]);
+
+  const artistTopSongsList = useMemo(() => {
+    const artistOrder = new Map<string, number>();
+    effectiveTopArtists.forEach((a, idx) => {
+      artistOrder.set(a.name.trim().toLowerCase(), idx);
+    });
+    const perArtistCount = new Map<string, number>();
+    const seenUri = new Set<string>();
+    const seenSig = new Set<string>();
+    const out: Array<{ item: SpotifyTrackItem; rank: number; score: number }> = [];
+
+    const addCandidate = (tr: SpotifyTrackItem, boost = 0) => {
+      if (!tr?.uri || seenUri.has(tr.uri)) return;
+      const matchedArtist = (tr.artists ?? []).find((a) =>
+        artistOrder.has(a.name.trim().toLowerCase())
+      );
+      if (!matchedArtist) return;
+      const aKey = matchedArtist.name.trim().toLowerCase();
+      const sig = `${tr.name.trim().toLowerCase()}::${aKey}`;
+      if (seenSig.has(sig)) return;
+      if ((perArtistCount.get(aKey) ?? 0) >= 4) return;
+      seenUri.add(tr.uri);
+      seenSig.add(sig);
+      perArtistCount.set(aKey, (perArtistCount.get(aKey) ?? 0) + 1);
+      const rank = artistOrder.get(aKey) ?? 99;
+      const hist = getSkipMetrics(tr, historyStats);
+      const score = (hist.allTimePlays || 0) * 10 + boost;
+      out.push({ item: tr, rank, score });
+    };
+
+    for (const tr of fetchedArtistTopSongs) addCandidate(tr, 50);
+    for (const tr of topTracks) addCandidate(tr, 40);
+    for (const tr of likedTracks) addCandidate(tr, 20);
+    for (const list of Object.values(sourceTracksCache)) {
+      for (const tr of list) addCandidate(tr, 10);
+    }
+
+    // Fallback: mine top tracks per top artist directly from local history when playable Spotify URI exists
+    for (const st of historyStats?.topTracks ?? []) {
+      if (!st.uri?.startsWith('spotify:track:')) continue;
+      const aLower = st.artist.trim().toLowerCase();
+      if (!artistOrder.has(aLower)) continue;
+      addCandidate(
+        {
+          id: st.uri.split(':')[2] || st.uri,
+          uri: st.uri,
+          name: st.name,
+          duration_ms: 200_000,
+          popularity: 0,
+          explicit: false,
+          external_urls: { spotify: '' },
+          album: {
+            id: `hist-${st.uri}`,
+            name: st.album || 'Lịch sử nghe',
+            release_date: '',
+            images: [],
+          },
+          artists: [{ id: `hist-art-${aLower}`, name: st.artist }],
+        },
+        st.plays
+      );
+    }
+
+    return out
+      .sort((a, b) => a.rank - b.rank || b.score - a.score)
+      .map((x) => x.item);
+  }, [effectiveTopArtists, fetchedArtistTopSongs, topTracks, likedTracks, sourceTracksCache, historyStats]);
+
+  const loadOnlineArtistTopSongs = useCallback(async () => {
+    if (loadingArtistTopSongs || effectiveTopArtists.length === 0) return;
+    setLoadingArtistTopSongs(true);
+    try {
+      const res = await fetchArtistsTopTracksBatch(clientId, tokensRef.current, effectiveTopArtists, 3);
+      onTokensUpdated(res.tokens);
+      if (res.items.length > 0) {
+        setFetchedArtistTopSongs(res.items);
+      }
+    } catch {
+      // Fall back to local/cached matches cleanly
+    } finally {
+      setLoadingArtistTopSongs(false);
+    }
+  }, [clientId, effectiveTopArtists, loadingArtistTopSongs, onTokensUpdated]);
+
   function openSourcePicker(sourceId: string) {
     setInspectingSourceId(sourceId);
     setPickerFilter('');
     lastClickedPickerIdxRef.current = null;
     if (sourceId === '__liked__') {
       void ensureSourcesLoaded([], true);
+    } else if (sourceId === '__artist_top__') {
+      if (fetchedArtistTopSongs.length === 0) void loadOnlineArtistTopSongs();
     } else if (sourceId !== '__top__') {
       void ensureSourcesLoaded([sourceId], false);
     }
@@ -293,18 +399,21 @@ export function QueueMixerModal({
   function getSourceTrackList(sourceId: string): SpotifyTrackItem[] {
     if (sourceId === '__liked__') return likedTracks;
     if (sourceId === '__top__') return topTracks;
+    if (sourceId === '__artist_top__') return artistTopSongsList;
     return sourceTracksCache[sourceId] ?? [];
   }
 
   function getSourceLabel(sourceId: string): string {
     if (sourceId === '__liked__') return 'Liked Songs (Đã thích)';
     if (sourceId === '__top__') return 'Top Tracks hiện tại';
+    if (sourceId === '__artist_top__') return "Top Artist's Top Songs";
     return playlists.find((p) => p.id === sourceId)?.name ?? 'Playlist';
   }
 
   function isSourceEnabled(sourceId: string): boolean {
     if (sourceId === '__liked__') return includeLikedSongs;
     if (sourceId === '__top__') return includeTopTracks;
+    if (sourceId === '__artist_top__') return includeArtistTopSongs;
     return selectedIds.has(sourceId);
   }
 
@@ -313,6 +422,9 @@ export function QueueMixerModal({
       setIncludeLikedSongs(enabled);
     } else if (sourceId === '__top__') {
       setIncludeTopTracks(enabled);
+    } else if (sourceId === '__artist_top__') {
+      setIncludeArtistTopSongs(enabled);
+      if (enabled && fetchedArtistTopSongs.length === 0) void loadOnlineArtistTopSongs();
     } else {
       setSelectedIds((prev) => {
         const next = new Set(prev);
@@ -396,6 +508,10 @@ export function QueueMixerModal({
       const sub = filterSourceTracks('__top__', topTracks);
       if (sub.length > 0) pools.push(sub);
     }
+    if (includeArtistTopSongs && artistTopSongsList.length > 0) {
+      const sub = filterSourceTracks('__artist_top__', artistTopSongsList);
+      if (sub.length > 0) pools.push(sub);
+    }
     for (const id of selectedIds) {
       const list = sourceTracksCache[id];
       if (list && list.length > 0) {
@@ -442,6 +558,8 @@ export function QueueMixerModal({
     likedTracks,
     includeTopTracks,
     topTracks,
+    includeArtistTopSongs,
+    artistTopSongsList,
     selectedIds,
     sourceTracksCache,
     customSourceUris,
@@ -1134,6 +1252,63 @@ export function QueueMixerModal({
                       </div>
                     </div>
                   )}
+
+                  {effectiveTopArtists.length > 0 && (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSourceEnabled('__artist_top__', !includeArtistTopSongs)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          setSourceEnabled('__artist_top__', !includeArtistTopSongs);
+                        }
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 p-2 rounded-xl border text-left transition cursor-pointer ${
+                        includeArtistTopSongs
+                          ? 'bg-amber-400/15 border-amber-400/50'
+                          : 'bg-white/[0.03] border-white/[0.07] hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-rose-500 flex items-center justify-center shrink-0">
+                          <Flame className="w-3.5 h-3.5 text-white" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white">Top Artist&apos;s Top Songs</div>
+                          <div className="text-[10px] text-zinc-400 truncate">
+                            {loadingArtistTopSongs
+                              ? 'Đang lấy bài hit nghệ sĩ...'
+                              : customSourceUris['__artist_top__']
+                                ? `Đã chọn ${customSourceUris['__artist_top__'].size}/${artistTopSongsList.length} bài`
+                                : `${artistTopSongsList.length} bài từ Top ${effectiveTopArtists.length} nghệ sĩ`}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openSourcePicker('__artist_top__');
+                          }}
+                          className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-zinc-200 inline-flex items-center gap-0.5 cursor-pointer"
+                          title="Chọn từng bài trong Top Artist's Top Songs"
+                        >
+                          Chọn bài
+                          <ChevronRight className="w-3 h-3" />
+                        </button>
+                        <div
+                          className={`w-4 h-4 rounded-full flex items-center justify-center border shrink-0 ${
+                            includeArtistTopSongs
+                              ? 'bg-amber-400 border-amber-400 text-black'
+                              : 'border-white/25'
+                          }`}
+                        >
+                          {includeArtistTopSongs && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Mix, Mood Flow & Dual Skip Controls */}
@@ -1172,12 +1347,13 @@ export function QueueMixerModal({
                         Luồng Mood & Cao trào:
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 bg-black/40 p-1 rounded-xl">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 bg-black/40 p-1 rounded-xl">
                       {(
                         [
                           { id: 'free', label: 'Tự do' },
                           { id: 'continuous', label: 'Liên tục mượt' },
                           { id: 'wave', label: 'Sóng Cao-Trầm' },
+                          { id: 'three_act', label: '3 Hồi (3-Act)' },
                           { id: 'contrast', label: 'Xen Cao/Trầm' },
                         ] as const
                       ).map((opt) => (
@@ -1185,6 +1361,11 @@ export function QueueMixerModal({
                           key={opt.id}
                           type="button"
                           onClick={() => setMoodFlow(opt.id)}
+                          title={
+                            opt.id === 'three_act'
+                              ? 'Three Act Structure: Act 1 Khởi đầu (0-25%) → Act 2 Cao trào (25-78%) → Act 3 Dư âm hạ nhiệt (78-100%)'
+                              : undefined
+                          }
                           className={`px-1.5 py-1 rounded-lg font-semibold text-[10px] transition cursor-pointer ${
                             moodFlow === opt.id
                               ? 'bg-cyan-400 text-black'
@@ -1676,6 +1857,37 @@ export function QueueMixerModal({
                         stroke="rgba(129,140,248,0.18)"
                         strokeDasharray="3 3"
                       />
+
+                      {/* Three Act Structure stage overlays */}
+                      {moodFlow === 'three_act' && (
+                        <>
+                          <line
+                            x1={curveData.width * 0.25}
+                            y1="0"
+                            x2={curveData.width * 0.25}
+                            y2={curveData.height}
+                            stroke="rgba(34,211,238,0.35)"
+                            strokeDasharray="3 3"
+                          />
+                          <line
+                            x1={curveData.width * 0.78}
+                            y1="0"
+                            x2={curveData.width * 0.78}
+                            y2={curveData.height}
+                            stroke="rgba(251,191,36,0.4)"
+                            strokeDasharray="3 3"
+                          />
+                          <text x={4} y={10} fontSize="8" fill="#67e8f9" fontWeight="bold">
+                            ACT 1: MỞ ĐẦU
+                          </text>
+                          <text x={curveData.width * 0.26} y={10} fontSize="8" fill="#fda4af" fontWeight="bold">
+                            ACT 2: CAO TRÀO
+                          </text>
+                          <text x={curveData.width * 0.8} y={10} fontSize="8" fill="#c7d2fe" fontWeight="bold">
+                            ACT 3: HẠ MÀN
+                          </text>
+                        </>
+                      )}
 
                       <path d={curveData.areaPath} fill="url(#moodCurveAreaGrad)" />
                       <path

@@ -143,7 +143,8 @@ export function applyPairwisePreference(
   trackA: SpotifyTrackItem,
   trackB: SpotifyTrackItem,
   winner: 'A' | 'B' | 'tie',
-  assignTier = true
+  assignTier = true,
+  margin: 1 | 2 | 3 = 2
 ) {
   const metaA = getTrackUserMeta(trackA);
   const metaB = getTrackUserMeta(trackB);
@@ -151,7 +152,7 @@ export function applyPairwisePreference(
   const rb = metaB?.ratingScore ?? 1000;
   const expectedA = 1 / (1 + Math.pow(10, (rb - ra) / 400));
   const actualA = winner === 'A' ? 1 : winner === 'B' ? 0 : 0.5;
-  const k = 32;
+  const k = winner === 'tie' ? 24 : margin === 3 ? 48 : margin === 1 ? 18 : 32;
   const nextA = Math.round(ra + k * (actualA - expectedA));
   const nextB = Math.round(rb + k * ((1 - actualA) - (1 - expectedA)));
 

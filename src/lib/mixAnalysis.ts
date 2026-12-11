@@ -2,11 +2,12 @@ import type { HistoryStats, TrackStatEntry } from '../types/history';
 import type { AudioAnalysisEntry } from '../types/spotify';
 import type { SpotifyTrackItem } from '../types/recap';
 import type { TrackUserMeta } from './userTrackMeta';
+import { getCanonicalDef, normalizeGenreName } from './genreOntology';
 
 export type MixMode = 'shuffle' | 'interleave' | 'low_skip';
 export type SkipFilterScope = 'all' | 'recent' | 'both';
 export type TagMatchMode = 'or' | 'and';
-export type MoodFlowMode = 'free' | 'continuous' | 'wave' | 'contrast';
+export type MoodFlowMode = 'free' | 'continuous' | 'wave' | 'three_act' | 'contrast';
 export type MoodBucket = 'peak' | 'mid' | 'chill';
 
 export interface SkipMetrics {
@@ -369,6 +370,10 @@ export function estimateTrackMood(
         }
       }
     }
+    if (score === null) {
+      const canon = getCanonicalDef(normalizeGenreName(tag));
+      if (canon) score = canon.typicalEnergy;
+    }
     if (score !== null) tagScores.push(score);
   }
 
@@ -566,6 +571,50 @@ export function orderTracksByMoodFlow(
     });
 
     // Assign tracks ranked by energy to positions ranked by desiredNorm
+    const positionsByTarget = [...targets].sort((a, b) => a.desiredNorm - b.desiredNorm);
+    const result = new Array<(typeof items)[number]>(n);
+    for (let rank = 0; rank < n; rank++) {
+      const targetPos = positionsByTarget[rank].idx;
+      result[targetPos] = sortedAsc[rank];
+    }
+    return result;
+  }
+
+  if (flowMode === 'three_act') {
+    // Classic 3-Act Narrative Arc:
+    // Act I  (0.00..0.25): Setup & Hook (0.30 -> 0.56)
+    // Act II (0.25..0.78): Escalation, midpoint breath, and Rising Climax (0.56 -> 0.78 -> 0.62 -> 1.00)
+    // Act III(0.78..1.00): Falling Action & Resolution / Dư âm (0.88 -> 0.16)
+    const sortedAsc = [...items].sort((a, b) => {
+      if (a.mood.energy !== b.mood.energy) return a.mood.energy - b.mood.energy;
+      return (
+        hashStringUnit(`${a.track.uri}:${seedNonce}`) -
+        hashStringUnit(`${b.track.uri}:${seedNonce}`)
+      );
+    });
+    const n = sortedAsc.length;
+    const targets = sortedAsc.map((_, idx) => {
+      const t = n <= 1 ? 0.5 : idx / (n - 1);
+      let desiredNorm: number;
+      if (t <= 0.25) {
+        const u = t / 0.25; // 0..1
+        desiredNorm = 0.28 + 0.28 * u;
+      } else if (t <= 0.78) {
+        const u = (t - 0.25) / 0.53; // 0..1 within Act II
+        if (u < 0.45) {
+          desiredNorm = 0.56 + (u / 0.45) * 0.22; // Build toward midpoint (0.78)
+        } else if (u < 0.62) {
+          desiredNorm = 0.78 - ((u - 0.45) / 0.17) * 0.16; // Midpoint breather / tension dip (0.62)
+        } else {
+          desiredNorm = 0.62 + ((u - 0.62) / 0.38) * 0.38; // Surge to Act II Climax (1.00)
+        }
+      } else {
+        const u = (t - 0.78) / 0.22; // 0..1 within Act III
+        desiredNorm = 0.90 - 0.74 * Math.pow(u, 0.85); // Wind down to reflective resolution (0.16)
+      }
+      return { idx, desiredNorm };
+    });
+
     const positionsByTarget = [...targets].sort((a, b) => a.desiredNorm - b.desiredNorm);
     const result = new Array<(typeof items)[number]>(n);
     for (let rank = 0; rank < n; rank++) {

@@ -549,6 +549,62 @@ export async function fetchSmartRecommendations(
   };
 }
 
+/**
+ * Fetches top tracks for a list of top artists using /artists/{id}/top-tracks
+ * with automatic fallback to /search?q=artist:"..." if restricted in Dev Mode.
+ */
+export async function fetchArtistsTopTracksBatch(
+  clientId: string,
+  tokens: AuthTokens,
+  artists: Array<{ id?: string; name: string }>,
+  limitPerArtist = 3
+): Promise<{ items: SpotifyTrackItem[]; tokens: AuthTokens }> {
+  let current = tokens;
+  const collected = new Map<string, SpotifyTrackItem>();
+
+  for (const artist of artists.slice(0, 15)) {
+    let addedForArtist = 0;
+    if (artist.id && !artist.id.startsWith('local-artist-')) {
+      try {
+        const { data, tokens: next } = await spotifyFetch<{
+          tracks?: Array<SpotifyTrackItem | null>;
+        }>(`/artists/${encodeURIComponent(artist.id)}/top-tracks?market=from_token`, clientId, current);
+        current = next;
+        for (const tr of data.tracks ?? []) {
+          if (tr?.uri && !collected.has(tr.uri)) {
+            collected.set(tr.uri, tr);
+            addedForArtist += 1;
+            if (addedForArtist >= limitPerArtist) break;
+          }
+        }
+      } catch {
+        // Dev Mode may reject /top-tracks; fall back to search below
+      }
+    }
+
+    if (addedForArtist === 0 && artist.name) {
+      try {
+        const q = encodeURIComponent(`artist:"${artist.name}"`);
+        const { data, tokens: next } = await spotifyFetch<{
+          tracks?: { items?: Array<SpotifyTrackItem | null> };
+        }>(`/search?q=${q}&type=track&limit=${Math.max(3, limitPerArtist)}`, clientId, current);
+        current = next;
+        for (const tr of data.tracks?.items ?? []) {
+          if (tr?.uri && !collected.has(tr.uri)) {
+            collected.set(tr.uri, tr);
+            addedForArtist += 1;
+            if (addedForArtist >= limitPerArtist) break;
+          }
+        }
+      } catch {
+        // Ignore individual search failure
+      }
+    }
+  }
+
+  return { items: Array.from(collected.values()), tokens: current };
+}
+
 export async function seekPlayback(
   clientId: string,
   tokens: AuthTokens,

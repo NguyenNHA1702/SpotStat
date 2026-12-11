@@ -648,21 +648,98 @@ ipcMain.handle('app:save-background-settings', (_event, next: BackgroundSettings
 
 const negativeGenreLookupCache = new Set<string>();
 
-async function lookupItunesArtistGenre(artistName: string): Promise<string | null> {
+const ELECTRON_GENRE_ALIAS: Record<string, string> = {
+  'hip-hop/rap': 'hip-hop/rap',
+  'hip hop': 'hip-hop/rap',
+  'hip-hop': 'hip-hop/rap',
+  rap: 'hip-hop/rap',
+  'r&b/soul': 'r&b/soul',
+  'r&b': 'r&b/soul',
+  rnb: 'r&b/soul',
+  musique: 'pop',
+  musica: 'pop',
+  music: 'pop',
+  alternativa: 'alternative',
+  'singer/songwriter': 'acoustic',
+  'singer-songwriter': 'acoustic',
+  'jpop': 'j-pop',
+  'japanese pop': 'j-pop',
+  'kpop': 'k-pop',
+  'korean pop': 'k-pop',
+  'jrock': 'j-rock',
+  'japanese rock': 'j-rock',
+  anisong: 'anime',
+  'anime song': 'anime',
+  'electronica': 'electronic',
+  dnb: 'drum and bass',
+  'drum & bass': 'drum and bass',
+  lofi: 'lo-fi',
+  'pop latino': 'latin',
+  dance: 'edm',
+  'video game': 'game ost',
+};
+
+function normalizeFetchedGenre(raw: string): string {
+  const clean = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  return ELECTRON_GENRE_ALIAS[clean] ?? clean;
+}
+
+async function lookupMusicBrainzArtistGenres(artistName: string): Promise<string[]> {
+  try {
+    const url = `https://musicbrainz.org/ws/2/artist/?query=artist:%22${encodeURIComponent(
+      artistName
+    )}%22&fmt=json&limit=1`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'SpotStats/1.0 (https://github.com/NguyenNHA1702/SpotStat)',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      artists?: Array<{ name?: string; tags?: Array<{ name?: string; count?: number }> }>;
+    };
+    const hit = json.artists?.[0];
+    if (!hit?.tags?.length) return [];
+    return hit.tags
+      .filter((t) => t.name && (t.count ?? 0) >= 1)
+      .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
+      .slice(0, 3)
+      .map((t) => normalizeFetchedGenre(t.name!))
+      .filter((g) => g.length > 1 && g.length < 36 && !['seen live', 'favorites', 'favourite'].includes(g));
+  } catch {
+    return [];
+  }
+}
+
+async function lookupItunesArtistGenre(artistName: string): Promise<string[]> {
+  const genres = new Set<string>();
   try {
     const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
       artistName
     )}&entity=musicArtist&limit=1`;
     const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      results?: Array<{ artistName?: string; primaryGenreName?: string }>;
-    };
-    const hit = json.results?.[0];
-    return hit?.primaryGenreName?.trim() || null;
+    if (res.ok) {
+      const json = (await res.json()) as {
+        results?: Array<{ artistName?: string; primaryGenreName?: string }>;
+      };
+      const raw = json.results?.[0]?.primaryGenreName?.trim();
+      if (raw) {
+        const norm = normalizeFetchedGenre(raw);
+        if (norm && norm !== 'music') genres.add(norm);
+      }
+    }
   } catch {
-    return null;
+    // Fall through to MusicBrainz enrichment
   }
+
+  // Enrich with granular community tags from MusicBrainz if missing or too coarse ('pop'/'alternative')
+  if (genres.size === 0 || genres.has('pop') || genres.has('alternative') || genres.has('rock')) {
+    const mb = await lookupMusicBrainzArtistGenres(artistName);
+    for (const g of mb) genres.add(g);
+  }
+  return Array.from(genres).slice(0, 4);
 }
 
 ipcMain.handle('genres:enrich-artists', async (_event, artistNames: string[] = []) => {
@@ -683,15 +760,15 @@ ipcMain.handle('genres:enrich-artists', async (_event, artistNames: string[] = [
   }
 
   let updated = false;
-  const concurrency = 6;
+  const concurrency = 4;
   for (let i = 0; i < pending.length; i += concurrency) {
     const batch = pending.slice(i, i + concurrency);
     await Promise.all(
       batch.map(async (name) => {
         const key = name.toLowerCase();
-        const genre = await lookupItunesArtistGenre(name);
-        if (genre) {
-          cache[key] = [genre];
+        const genres = await lookupItunesArtistGenre(name);
+        if (genres.length > 0) {
+          cache[key] = genres;
           updated = true;
         } else {
           negativeGenreLookupCache.add(key);

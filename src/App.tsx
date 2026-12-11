@@ -3674,6 +3674,7 @@ export function App() {
                 tokens={tokens}
                 playlists={playlists}
                 topTracks={topTracks}
+                topArtists={timeRange === 'all_time' ? fullTimeArtists : topArtists}
                 likedTracks={likedTracks}
                 playingTrack={playback?.item ?? selectedTrack ?? topTracks[0] ?? null}
                 pinnedPlaylistIds={pinnedPlaylistIds}
@@ -3710,7 +3711,9 @@ export function App() {
             {view === 'genres' && (
               <GenreManagerView
                 artistGenresMap={artistGenresMap}
-                topArtists={topArtists}
+                topArtists={timeRange === 'all_time' ? fullTimeArtists : topArtists}
+                topTracks={topTracks}
+                likedTracks={likedTracks}
                 historyStats={historyStats}
                 onBatchUpdateGenres={(updates, noticeMsg) => {
                   saveBatchArtistGenresOverride(updates);
@@ -4613,6 +4616,7 @@ export function App() {
         tokens={tokens}
         playlists={playlists}
         topTracks={topTracks}
+        topArtists={timeRange === 'all_time' ? fullTimeArtists : topArtists}
         likedTracks={likedTracks}
         playingTrack={playback?.item ?? selectedTrack ?? topTracks[0] ?? null}
         pinnedPlaylistIds={pinnedPlaylistIds}
