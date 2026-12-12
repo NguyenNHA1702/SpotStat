@@ -2,7 +2,11 @@ import type { HistoryStats, TrackStatEntry } from '../types/history';
 import type { AudioAnalysisEntry } from '../types/spotify';
 import type { SpotifyTrackItem } from '../types/recap';
 import type { TrackUserMeta } from './userTrackMeta';
-import { getCanonicalDef, normalizeGenreName } from './genreOntology';
+import {
+  getCanonicalDef,
+  isNonMusicalIdentityTag,
+  normalizeGenreName,
+} from './genreOntology';
 
 export type MixMode = 'shuffle' | 'interleave' | 'low_skip';
 export type SkipFilterScope = 'all' | 'recent' | 'both';
@@ -354,8 +358,11 @@ export function estimateTrackMood(
 
   const tagScores: number[] = [];
   const formatScores: number[] = [];
+  const musicalTags: string[] = [];
 
   for (const tag of tags) {
+    if (isNonMusicalIdentityTag(tag)) continue;
+    musicalTags.push(tag);
     let score: number | null = null;
     for (const kw of EXTREME_ENERGY_KEYWORDS) {
       if (tag.includes(kw)) {
@@ -428,10 +435,10 @@ export function estimateTrackMood(
     } else {
       tagBase = avg;
     }
-    reasons.push(`Tag: ${tags.slice(0, 2).join(', ')}`);
+    reasons.push(`Tag: ${(musicalTags.length > 0 ? musicalTags : tags).slice(0, 2).join(', ')}`);
   } else if (formatScores.length > 0) {
     tagBase = formatScores.reduce((a, b) => a + b, 0) / formatScores.length;
-    reasons.push(`Dạng thu âm: ${tags.slice(0, 2).join(', ')}`);
+    reasons.push(`Dạng thu âm: ${(musicalTags.length > 0 ? musicalTags : tags).slice(0, 2).join(', ')}`);
   }
 
   // 2) Real 30s Audio Waveform + Deezer ReplayGain score (universal across all accounts)

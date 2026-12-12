@@ -31,6 +31,7 @@ import {
   getGenreParent,
   getGenreParents,
   isGenreMetaKey,
+  isNonMusicalIdentityTag,
   loadGenreParentMap,
   normalizeGenreName,
   saveGenreParentMap,
@@ -1087,7 +1088,14 @@ export function GenreManagerView({
                         <div className="text-[10px] uppercase tracking-wider text-purple-300 font-bold">
                           Nhánh đang xem
                         </div>
-                        <h3 className="text-lg font-black text-white">{resolvedActiveGenre}</h3>
+                        <h3 className="text-lg font-black text-white flex items-center gap-2 flex-wrap">
+                          <span>{resolvedActiveGenre}</span>
+                          {isNonMusicalIdentityTag(resolvedActiveGenre) && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-zinc-800 border border-white/15 text-zinc-300">
+                              Nhãn danh tính • 0% Race &amp; Mood
+                            </span>
+                          )}
+                        </h3>
                         <div className="text-[11px] text-zinc-400">
                           {activeSummary?.artists.length ?? 0} nghệ sĩ •{' '}
                           {activeSummary?.trackCount ?? 0} bài đã quét •{' '}

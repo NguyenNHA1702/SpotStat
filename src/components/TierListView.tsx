@@ -25,8 +25,10 @@ import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
 import {
   analyzeTrackClassificationHealth,
   CANONICAL_GENRES,
+  computeArtistGenreShares,
   getGenreParents,
   isGenreMetaKey,
+  isNonMusicalIdentityTag,
   loadGenreParentMap,
   normalizeGenreName,
   saveGenreParentMap,
@@ -35,6 +37,7 @@ import {
 } from '../lib/genreOntology';
 import {
   loadArtistGenreWeights,
+  loadGenreAllocationMode,
   loadGenreWeights,
   saveArtistGenreWeightOverride,
   saveGenreWeights,
@@ -222,6 +225,10 @@ export function TierListView({
 
   // 2D Coordinate Matrix (Mood x Tier) states
   const [matrixFilter, setMatrixFilter] = useState<'all' | 'ranked' | 'calibrated'>('all');
+  const [matrixTierFocus, setMatrixTierFocus] = useState<'all' | TrackTier | 'none'>('all');
+  const [matrixShowUnranked, setMatrixShowUnranked] = useState<boolean>(false);
+  const [matrixCardMode, setMatrixCardMode] = useState<'auto' | 'pills' | 'dots'>('auto');
+  const [matrixZoom, setMatrixZoom] = useState<1 | 1.5 | 2.2>(1);
   const [matrixGenreFilter, setMatrixGenreFilter] = useState<string>('');
   const [matrixHoveredUri, setMatrixHoveredUri] = useState<string | null>(null);
   const [matrixDraggingUri, setMatrixDraggingUri] = useState<string | null>(null);
@@ -1644,6 +1651,10 @@ export function TierListView({
           const matrixItems = enrichedPool.filter((it) => {
             if (matrixFilter === 'ranked' && !it.meta?.tier) return false;
             if (matrixFilter === 'calibrated' && !it.isCalibrated) return false;
+            if (matrixTierFocus !== 'all') {
+              if (matrixTierFocus === 'none' && it.meta?.tier) return false;
+              if (matrixTierFocus !== 'none' && it.meta?.tier !== matrixTierFocus) return false;
+            }
             if (matrixGenreFilter && !it.mood.tags.includes(matrixGenreFilter)) return false;
             if (!q) return true;
             return (
@@ -1651,15 +1662,6 @@ export function TierListView({
               (it.track.artists ?? []).some((a) => a.name.toLowerCase().includes(q))
             );
           });
-
-          const tierBandTop: Record<TrackTier | 'none', { top: number; height: number }> = {
-            S: { top: 2, height: 17 },
-            A: { top: 20, height: 17 },
-            B: { top: 38, height: 17 },
-            C: { top: 56, height: 17 },
-            D: { top: 74, height: 15 },
-            none: { top: 90, height: 8 },
-          };
 
           // Build exact 1-based intra-tier rank (#1, #2, #3...) directly from qualityTierMap
           const tierRankByUri = new Map<string, { rank: number; total: number }>();
@@ -1670,22 +1672,124 @@ export function TierListView({
             });
           }
 
-          const plotted = matrixItems.slice(0, 220).map((it, idx) => {
-            const band = tierBandTop[it.meta?.tier ?? 'none'];
+          // Smart unranked display: don't dump 220 overlapping unranked tracks onto one crushed strip
+          // unless user explicitly enables them or has zero ranked tracks
+          const hasAnyRanked = matrixItems.some((it) => Boolean(it.meta?.tier));
+          const shouldShowUnrankedOnAxis =
+            matrixTierFocus === 'none' || matrixShowUnranked || !hasAnyRanked;
+
+          const rankedItems = matrixItems.filter((it) => Boolean(it.meta?.tier));
+          const unrankedItems = shouldShowUnrankedOnAxis
+            ? matrixItems
+                .filter((it) => !it.meta?.tier)
+                .sort((a, b) => (b.skip.allTimePlays || 0) - (a.skip.allTimePlays || 0))
+                .slice(0, matrixTierFocus === 'none' ? 120 : 48)
+            : [];
+          const hiddenUnrankedCount =
+            matrixItems.filter((it) => !it.meta?.tier).length - unrankedItems.length;
+
+          const activeBands: Array<{
+            key: TrackTier | 'none';
+            label: string;
+            sub: string;
+            top: number;
+            height: number;
+            borderCls: string;
+            labelCls: string;
+          }> =
+            matrixTierFocus !== 'all'
+              ? [
+                  {
+                    key: matrixTierFocus,
+                    label: matrixTierFocus === 'none' ? '—' : matrixTierFocus,
+                    sub: matrixTierFocus === 'none' ? 'Chưa xếp Tier' : `Chỉ Tier ${matrixTierFocus}`,
+                    top: 2,
+                    height: 94,
+                    borderCls: 'border-white/15 bg-white/[0.02]',
+                    labelCls:
+                      matrixTierFocus === 'S'
+                        ? 'text-amber-300'
+                        : matrixTierFocus === 'A'
+                          ? 'text-rose-300'
+                          : matrixTierFocus === 'B'
+                            ? 'text-cyan-300'
+                            : matrixTierFocus === 'C'
+                              ? 'text-emerald-300'
+                              : 'text-zinc-300',
+                  },
+                ]
+              : shouldShowUnrankedOnAxis
+                ? [
+                    { key: 'S', label: 'S', sub: 'Tuyệt phẩm', top: 0, height: 16, borderCls: 'border-amber-400/25 bg-amber-500/[0.04]', labelCls: 'text-amber-300' },
+                    { key: 'A', label: 'A', sub: 'Rất thích', top: 16, height: 16, borderCls: 'border-rose-400/20 bg-rose-500/[0.025]', labelCls: 'text-rose-300' },
+                    { key: 'B', label: 'B', sub: 'Ổn áp', top: 32, height: 16, borderCls: 'border-cyan-400/20 bg-cyan-500/[0.025]', labelCls: 'text-cyan-300' },
+                    { key: 'C', label: 'C', sub: 'Tùy mood', top: 48, height: 16, borderCls: 'border-emerald-400/15 bg-emerald-500/[0.02]', labelCls: 'text-emerald-300' },
+                    { key: 'D', label: 'D', sub: 'Ít hợp gu', top: 64, height: 14, borderCls: 'border-white/10 bg-white/[0.015]', labelCls: 'text-zinc-400' },
+                    { key: 'none', label: '—', sub: 'Top chưa xếp', top: 78, height: 22, borderCls: 'border-white/10 bg-black/30', labelCls: 'text-zinc-500' },
+                  ]
+                : [
+                    { key: 'S', label: 'S', sub: 'Tuyệt phẩm', top: 0, height: 20, borderCls: 'border-amber-400/25 bg-amber-500/[0.04]', labelCls: 'text-amber-300' },
+                    { key: 'A', label: 'A', sub: 'Rất thích', top: 20, height: 20, borderCls: 'border-rose-400/20 bg-rose-500/[0.025]', labelCls: 'text-rose-300' },
+                    { key: 'B', label: 'B', sub: 'Ổn áp', top: 40, height: 20, borderCls: 'border-cyan-400/20 bg-cyan-500/[0.025]', labelCls: 'text-cyan-300' },
+                    { key: 'C', label: 'C', sub: 'Tùy mood', top: 60, height: 20, borderCls: 'border-emerald-400/15 bg-emerald-500/[0.02]', labelCls: 'text-emerald-300' },
+                    { key: 'D', label: 'D', sub: 'Ít hợp gu', top: 80, height: 20, borderCls: 'border-white/10 bg-white/[0.015]', labelCls: 'text-zinc-400' },
+                  ];
+
+          const bandByKey = new Map(activeBands.map((b) => [b.key, b]));
+          const combinedPlotSource = [...rankedItems.slice(0, 180), ...unrankedItems];
+
+          const usePills =
+            matrixCardMode === 'pills' ||
+            (matrixCardMode === 'auto' &&
+              (combinedPlotSource.length <= 36 || (matrixTierFocus !== 'all' && combinedPlotSource.length <= 55)));
+
+          // Position items by Mood (X) & Tier/#Rank (Y), then run deterministic repulsion inside each Tier band
+          const rawPoints = combinedPlotSource.map((it, idx) => {
+            const tierKey = it.meta?.tier ?? 'none';
+            const band = bandByKey.get(tierKey) ?? activeBands[activeBands.length - 1];
             const rankInfo = tierRankByUri.get(it.track.uri);
             let yPct: number;
+            const padTop = 3.2;
+            const padBot = 3.2;
+            const usableH = Math.max(4, band.height - padTop - padBot);
             if (it.meta?.tier && rankInfo) {
-              // #1 sits cleanly at top of its Tier band; #N sits near the bottom of the band
               const rankFrac =
-                rankInfo.total <= 1 ? 0.15 : (rankInfo.rank - 1) / (rankInfo.total - 1);
-              yPct = band.top + 1.2 + rankFrac * Math.max(1, band.height - 2.8);
+                rankInfo.total <= 1 ? 0.5 : (rankInfo.rank - 1) / (rankInfo.total - 1);
+              yPct = band.top + padTop + rankFrac * usableH;
             } else {
-              const deterministicOffset = ((idx * 37) % 10) / 10;
-              yPct = band.top + deterministicOffset * 5.5;
+              const rowSlots = Math.max(3, Math.min(6, Math.floor(band.height / 3.4)));
+              const slot = idx % rowSlots;
+              yPct = band.top + padTop + (slot / Math.max(1, rowSlots - 1)) * usableH;
             }
-            const xPct = Math.max(2, Math.min(98, it.effectiveEnergy));
-            return { ...it, xPct, yPct, tierRank: rankInfo?.rank ?? null };
+            const xPct = Math.max(3, Math.min(97, it.effectiveEnergy));
+            return { ...it, band, xPct, yPct, tierRank: rankInfo?.rank ?? null };
           });
+
+          // 2-pass collision spread within the same Tier band so items never stack invisibly
+          const minDx = (usePills ? 11.5 : 3.4) / matrixZoom;
+          const minDy = usePills ? 4.8 : 4.2;
+          for (let pass = 0; pass < 3; pass++) {
+            for (let i = 0; i < rawPoints.length; i++) {
+              for (let j = i + 1; j < rawPoints.length; j++) {
+                const a = rawPoints[i];
+                const b = rawPoints[j];
+                if (a.band.key !== b.band.key) continue;
+                const dx = b.xPct - a.xPct;
+                const dy = b.yPct - a.yPct;
+                if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
+                  const pushY = (dy >= 0 ? 1 : -1) * Math.max(1.1, (minDy - Math.abs(dy)) * 0.55);
+                  const pushX = (dx >= 0 ? 1 : -1) * Math.max(0.6, (minDx - Math.abs(dx)) * 0.35);
+                  const minB = a.band.top + 2.6;
+                  const maxB = a.band.top + a.band.height - 2.6;
+                  a.yPct = Math.max(minB, Math.min(maxB, a.yPct - pushY));
+                  b.yPct = Math.max(minB, Math.min(maxB, b.yPct + pushY));
+                  a.xPct = Math.max(2.5, Math.min(97.5, a.xPct - pushX));
+                  b.xPct = Math.max(2.5, Math.min(97.5, b.xPct + pushX));
+                }
+              }
+            }
+          }
+          const plotted = rawPoints;
 
           const quadrants = [
             {
@@ -1733,23 +1837,23 @@ export function TierListView({
             const yRatio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
             const yPct = yRatio * 100;
             const nextEnergy = clampEnergy(xRatio * 100);
-            let nextTier: TrackTier = 'B';
+
+            let nextTier: TrackTier = found.meta?.tier ?? 'B';
             let bandFrac = 0.5;
-            if (yPct < 19) {
-              nextTier = 'S';
-              bandFrac = 1 - yPct / 19;
-            } else if (yPct < 37) {
-              nextTier = 'A';
-              bandFrac = 1 - (yPct - 19) / 18;
-            } else if (yPct < 55) {
-              nextTier = 'B';
-              bandFrac = 1 - (yPct - 37) / 18;
-            } else if (yPct < 73) {
-              nextTier = 'C';
-              bandFrac = 1 - (yPct - 55) / 18;
+            if (matrixTierFocus !== 'all' && matrixTierFocus !== 'none') {
+              nextTier = matrixTierFocus;
+              bandFrac = 1 - yRatio;
             } else {
-              nextTier = 'D';
-              bandFrac = 1 - Math.min(1, (yPct - 73) / 17);
+              const hitBand =
+                activeBands.find((b) => yPct >= b.top && yPct < b.top + b.height) ??
+                activeBands[activeBands.length - 1];
+              if (hitBand && hitBand.key !== 'none') {
+                nextTier = hitBand.key;
+                bandFrac = 1 - (yPct - hitBand.top) / Math.max(1, hitBand.height);
+              } else {
+                nextTier = 'D';
+                bandFrac = 0.1;
+              }
             }
             const targetListLen = qualityTierMap[nextTier].filter(
               (x) => x.track.uri !== found.track.uri
@@ -1768,9 +1872,9 @@ export function TierListView({
           const selectedRank = selectedItem ? tierRankByUri.get(selectedItem.track.uri)?.rank : null;
 
           return (
-            <div className="space-y-4">
-              {/* Filter & Quadrant Play Strip */}
-              <div className="p-3.5 rounded-2xl glass-card flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="space-y-3.5">
+              {/* Top Filter, Tier Focus & Zoom Controls */}
+              <div className="p-3 rounded-2xl glass-card flex flex-wrap items-center justify-between gap-2.5 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1 bg-black/40 p-1 rounded-full">
                     {(
@@ -1794,6 +1898,26 @@ export function TierListView({
                       </button>
                     ))}
                   </div>
+
+                  {/* Single-Tier Focus Selector */}
+                  <div className="flex items-center gap-1 bg-black/40 p-1 rounded-full">
+                    {(['all', 'S', 'A', 'B', 'C', 'D', 'none'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setMatrixTierFocus(t)}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black cursor-pointer ${
+                          matrixTierFocus === t
+                            ? 'bg-amber-400 text-black'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                        title={t === 'all' ? 'Hiện đủ các Tier S..D' : t === 'none' ? 'Chỉ bài chưa xếp Tier' : `Phóng to riêng Tier ${t}`}
+                      >
+                        {t === 'all' ? 'Mọi Tier' : t === 'none' ? 'Chưa xếp' : t}
+                      </button>
+                    ))}
+                  </div>
+
                   <select
                     value={matrixGenreFilter}
                     onChange={(e) => setMatrixGenreFilter(e.target.value)}
@@ -1808,8 +1932,58 @@ export function TierListView({
                   </select>
                 </div>
 
-                <div className="text-[11px] text-zinc-400">
-                  Kéo thả chấm bài hát trên hệ trục hoặc chọn bài rồi <span className="text-purple-300 font-semibold">Shift + Click</span> lên đồ thị để đặt cả <span className="text-white font-semibold">Mood (X)</span> &amp; <span className="text-amber-300 font-semibold">Tier (Y)</span>!
+                {/* Readability Controls: Show Unranked Toggle + Card Mode + Horizontal Zoom */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasAnyRanked && matrixTierFocus === 'all' && matrixFilter !== 'ranked' && (
+                    <button
+                      type="button"
+                      onClick={() => setMatrixShowUnranked((v) => !v)}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${
+                        matrixShowUnranked
+                          ? 'bg-cyan-500/20 border-cyan-400/45 text-cyan-200'
+                          : 'bg-white/5 border-white/15 text-zinc-400 hover:text-white'
+                      }`}
+                      title="Ẩn/hiện thêm Top bài chưa xếp Tier ở hàng dưới cùng để dễ nhìn các bài đã xếp"
+                    >
+                      {matrixShowUnranked ? '✓ Đang hiện bài chưa xếp' : `+ Hiện chưa xếp (${enrichedPool.length - qualityRankedCount})`}
+                    </button>
+                  )}
+
+                  <div className="flex items-center gap-0.5 bg-black/40 p-0.5 rounded-full text-[10px]">
+                    {(
+                      [
+                        { id: 'auto', label: 'Tự động' },
+                        { id: 'pills', label: 'Có tên bài' },
+                        { id: 'dots', label: 'Ảnh tròn' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setMatrixCardMode(m.id)}
+                        className={`px-2 py-0.5 rounded-full font-semibold cursor-pointer ${
+                          matrixCardMode === m.id ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-0.5 bg-black/40 p-0.5 rounded-full text-[10px]">
+                    {([1, 1.5, 2.2] as const).map((z) => (
+                      <button
+                        key={z}
+                        type="button"
+                        onClick={() => setMatrixZoom(z)}
+                        className={`px-2 py-0.5 rounded-full font-bold cursor-pointer ${
+                          matrixZoom === z ? 'bg-purple-400 text-black' : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {z}x
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -1846,163 +2020,267 @@ export function TierListView({
               </div>
 
               {/* 2D Coordinate Plane */}
-              <div className="p-4 rounded-2xl glass-card space-y-2">
-                <div className="flex items-center justify-between text-xs min-h-[24px]">
+              <div className="p-4 rounded-2xl glass-card space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs min-h-[26px]">
                   <span className="font-bold text-purple-300">
-                    Đang hiển thị {plotted.length}
-                    {matrixItems.length > 220 ? `/${matrixItems.length}` : ''} bài trên hệ trục
+                    Đang hiển thị {plotted.length} bài
+                    {hiddenUnrankedCount > 0 ? ` (đang ẩn ${hiddenUnrankedCount} bài chưa xếp Tier để đồ thị thoáng hơn)` : ''}
                   </span>
                   {hoveredItem ? (
-                    <span className="text-white font-semibold truncate max-w-md">
-                      {hoveredItem.track.name} •{' '}
-                      <span className="text-amber-300">
+                    <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/70 border border-purple-400/40 text-white font-semibold max-w-xl truncate">
+                      <span className="truncate">{hoveredItem.track.name}</span>
+                      <span className="text-zinc-400 truncate text-[11px]">
+                        {(hoveredItem.track.artists ?? [])[0]?.name}
+                      </span>
+                      <span className="text-amber-300 font-black shrink-0">
                         Tier {hoveredItem.meta?.tier ?? '—'}
                         {hoveredRank ? ` #${hoveredRank}` : ''}
-                      </span>{' '}
-                      • <span className="text-cyan-300">Mood {hoveredItem.effectiveEnergy}/100</span>
+                      </span>
+                      <span className="text-cyan-300 font-bold shrink-0">
+                        Mood {hoveredItem.effectiveEnergy}/100
+                      </span>
                     </span>
                   ) : (
-                    <span className="text-zinc-500 text-[11px]">
-                      Rê vào ảnh bài hát để soi • Kéo thả để di chuyển tọa độ
+                    <span className="text-zinc-400 text-[11px]">
+                      Click vào bài để chọn • Double-click để phát • Kéo thả hoặc <span className="text-purple-300 font-semibold">Shift + Click</span> để đổi tọa độ
                     </span>
                   )}
                 </div>
 
                 <div className="relative flex gap-2">
                   {/* Y Axis Labels (Tier S -> D) */}
-                  <div className="w-8 shrink-0 relative h-[460px] text-[11px] font-black select-none">
-                    <div className="absolute top-[7%] inset-x-0 text-center text-amber-300">S</div>
-                    <div className="absolute top-[26%] inset-x-0 text-center text-rose-300">A</div>
-                    <div className="absolute top-[44%] inset-x-0 text-center text-cyan-300">B</div>
-                    <div className="absolute top-[62%] inset-x-0 text-center text-emerald-300">C</div>
-                    <div className="absolute top-[79%] inset-x-0 text-center text-zinc-400">D</div>
-                    <div className="absolute top-[92%] inset-x-0 text-center text-zinc-600 text-[9px]">—</div>
+                  <div className="w-16 shrink-0 relative h-[560px] select-none">
+                    {activeBands.map((band) => (
+                      <button
+                        key={band.key}
+                        type="button"
+                        onClick={() =>
+                          setMatrixTierFocus((prev) => (prev === band.key ? 'all' : band.key))
+                        }
+                        style={{ top: `${band.top}%`, height: `${band.height}%` }}
+                        className="absolute inset-x-0 flex flex-col items-center justify-center rounded-lg hover:bg-white/[0.05] transition cursor-pointer px-1"
+                        title={
+                          matrixTierFocus === band.key
+                            ? 'Bấm để xem lại tất cả các Tier'
+                            : `Bấm để phóng to riêng ${band.label === '—' ? 'Chưa xếp' : `Tier ${band.label}`}`
+                        }
+                      >
+                        <span className={`text-sm font-black ${band.labelCls}`}>{band.label}</span>
+                        <span className="text-[9px] text-zinc-500 leading-tight text-center">
+                          {band.sub}
+                        </span>
+                      </button>
+                    ))}
                   </div>
 
-                  {/* Interactive 2D Plot Area */}
-                  <div
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const uri = e.dataTransfer.getData('text/plain') || matrixDraggingUri;
-                      setMatrixDraggingUri(null);
-                      if (!uri) return;
-                      applyCanvasCoordinates(
-                        uri,
-                        e.currentTarget.getBoundingClientRect(),
-                        e.clientX,
-                        e.clientY
-                      );
-                    }}
-                    onClick={(e) => {
-                      if (e.shiftKey && selectedUri) {
+                  {/* Interactive Horizontally-Zoomable 2D Plot Viewport */}
+                  <div className="flex-1 overflow-x-auto custom-scrollbar rounded-2xl border border-white/15 bg-gradient-to-tr from-indigo-950/35 via-black/50 to-rose-950/35">
+                    <div
+                      style={{ width: `${matrixZoom * 100}%` }}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const uri = e.dataTransfer.getData('text/plain') || matrixDraggingUri;
+                        setMatrixDraggingUri(null);
+                        if (!uri) return;
                         applyCanvasCoordinates(
-                          selectedUri,
+                          uri,
                           e.currentTarget.getBoundingClientRect(),
                           e.clientX,
                           e.clientY
                         );
-                      }
-                    }}
-                    className="relative flex-1 h-[460px] rounded-2xl border border-white/15 bg-gradient-to-tr from-indigo-950/35 via-black/45 to-rose-950/35 overflow-hidden select-none"
-                  >
-                    {/* Tier Horizontal Grid Bands */}
-                    <div className="absolute inset-x-0 top-0 h-[19%] border-b border-dashed border-amber-400/20 bg-amber-500/[0.03] pointer-events-none" />
-                    <div className="absolute inset-x-0 top-[19%] h-[18%] border-b border-dashed border-rose-400/15 pointer-events-none" />
-                    <div className="absolute inset-x-0 top-[37%] h-[18%] border-b border-dashed border-cyan-400/15 pointer-events-none" />
-                    <div className="absolute inset-x-0 top-[55%] h-[18%] border-b border-dashed border-emerald-400/15 pointer-events-none" />
-                    <div className="absolute inset-x-0 top-[73%] h-[17%] border-b border-white/10 pointer-events-none" />
+                      }}
+                      onClick={(e) => {
+                        if (e.shiftKey && selectedUri) {
+                          applyCanvasCoordinates(
+                            selectedUri,
+                            e.currentTarget.getBoundingClientRect(),
+                            e.clientX,
+                            e.clientY
+                          );
+                        }
+                      }}
+                      className="relative h-[560px] select-none"
+                    >
+                      {/* Tier Horizontal Grid Bands */}
+                      {activeBands.map((band) => (
+                        <div
+                          key={band.key}
+                          style={{ top: `${band.top}%`, height: `${band.height}%` }}
+                          className={`absolute inset-x-0 border-b border-dashed pointer-events-none ${band.borderCls}`}
+                        />
+                      ))}
 
-                    {/* Mood Vertical Zone Lines (28 / 48 / 58 center / 68 / 85) */}
-                    {[28, 48, 58, 68, 85].map((pct) => (
-                      <div
-                        key={pct}
-                        style={{ left: `${pct}%` }}
-                        className={`absolute inset-y-0 border-l pointer-events-none ${
-                          pct === 58
-                            ? 'border-white/25'
-                            : 'border-dashed border-white/[0.07]'
-                        }`}
-                      />
-                    ))}
-
-                    {/* Subtle Corner Watermarks */}
-                    <div className="absolute top-2 left-3 text-[10px] font-bold text-indigo-300/60 pointer-events-none">
-                      🌙 Kiệt tác Sâu lắng
-                    </div>
-                    <div className="absolute top-2 right-3 text-[10px] font-bold text-rose-300/70 pointer-events-none">
-                      🔥 Siêu phẩm Bùng nổ
-                    </div>
-                    <div className="absolute bottom-2 left-3 text-[10px] font-bold text-zinc-500 pointer-events-none">
-                      0 • Trầm lắng
-                    </div>
-                    <div className="absolute bottom-2 right-3 text-[10px] font-bold text-rose-400/70 pointer-events-none">
-                      Cực cháy • 100
-                    </div>
-
-                    {/* Plotted Track Dots */}
-                    {plotted.map((it) => {
-                      const isSel = selectedUri === it.track.uri;
-                      const isPlaying = playingTrack?.uri === it.track.uri;
-                      const img = it.track.album?.images?.[0]?.url;
-                      return (
-                        <button
-                          key={it.track.uri}
-                          type="button"
-                          draggable
-                          onDragStart={(e) => {
-                            setMatrixDraggingUri(it.track.uri);
-                            e.dataTransfer.setData('text/plain', it.track.uri);
-                          }}
-                          onDragEnd={() => setMatrixDraggingUri(null)}
-                          onMouseEnter={() => setMatrixHoveredUri(it.track.uri)}
-                          onMouseLeave={() => setMatrixHoveredUri(null)}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedUri(it.track.uri);
-                          }}
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            onPlayTrack(it.track.uri);
-                          }}
-                          style={{ left: `${it.xPct}%`, top: `${it.yPct}%` }}
-                          title={`${it.track.name} — Tier ${it.meta?.tier ?? '—'}${it.tierRank ? ` #${it.tierRank}` : ''} • Mood ${it.effectiveEnergy}/100`}
-                          className={`absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full border-2 shadow-md transition-transform cursor-grab active:cursor-grabbing overflow-hidden flex items-center justify-center text-[9px] font-black ${
-                            isSel
-                              ? 'scale-125 border-white ring-2 ring-purple-400 z-30'
-                              : isPlaying
-                                ? 'scale-110 border-emerald-400 z-20'
-                                : it.isCalibrated
-                                  ? 'border-cyan-300/80 hover:scale-125 hover:z-30 z-10'
-                                  : 'border-white/40 opacity-80 hover:opacity-100 hover:scale-125 hover:z-30'
+                      {/* Mood Vertical Zone Lines & Top Headers */}
+                      {[
+                        { pct: 28, label: '28 • C' },
+                        { pct: 48, label: '48 • B' },
+                        { pct: 58, label: '58 (Trung tâm)' },
+                        { pct: 68, label: '68 • Cao trào' },
+                        { pct: 85, label: '85 • S' },
+                      ].map((z) => (
+                        <div
+                          key={z.pct}
+                          style={{ left: `${z.pct}%` }}
+                          className={`absolute inset-y-0 border-l pointer-events-none ${
+                            z.pct === 58 ? 'border-white/25' : 'border-dashed border-white/[0.08]'
                           }`}
                         >
-                          {img ? (
-                            <img
-                              src={img}
-                              alt={it.track.name}
-                              loading="lazy"
-                              decoding="async"
-                              className="w-full h-full object-cover pointer-events-none"
-                            />
-                          ) : (
-                            <span className="bg-zinc-800 w-full h-full flex items-center justify-center text-white">
-                              {it.track.name.slice(0, 2)}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
+                          <span className="ml-1.5 mt-1.5 inline-block text-[9px] font-bold text-zinc-400/75 bg-black/50 px-1.5 py-0.5 rounded">
+                            {z.label}
+                          </span>
+                        </div>
+                      ))}
+
+                      {/* Subtle Corner Watermarks */}
+                      <div className="sticky left-3 top-2 inline-block ml-3 mt-2 text-[10px] font-bold text-indigo-300/60 pointer-events-none">
+                        🌙 Kiệt tác Sâu lắng
+                      </div>
+                      <div className="absolute top-2 right-3 text-[10px] font-bold text-rose-300/70 pointer-events-none">
+                        🔥 Siêu phẩm Bùng nổ
+                      </div>
+
+                      {/* Plotted Track Nodes */}
+                      {plotted.map((it) => {
+                        const isSel = selectedUri === it.track.uri;
+                        const isHovered = matrixHoveredUri === it.track.uri;
+                        const isPlaying = playingTrack?.uri === it.track.uri;
+                        const img = it.track.album?.images?.[0]?.url;
+                        const tierCls =
+                          it.meta?.tier === 'S'
+                            ? 'border-amber-300/90'
+                            : it.meta?.tier === 'A'
+                              ? 'border-rose-300/90'
+                              : it.meta?.tier === 'B'
+                                ? 'border-cyan-300/90'
+                                : it.meta?.tier === 'C'
+                                  ? 'border-emerald-300/80'
+                                  : it.meta?.tier === 'D'
+                                    ? 'border-zinc-400/80'
+                                    : 'border-white/35';
+
+                        if (usePills) {
+                          return (
+                            <button
+                              key={it.track.uri}
+                              type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                setMatrixDraggingUri(it.track.uri);
+                                e.dataTransfer.setData('text/plain', it.track.uri);
+                              }}
+                              onDragEnd={() => setMatrixDraggingUri(null)}
+                              onMouseEnter={() => setMatrixHoveredUri(it.track.uri)}
+                              onMouseLeave={() => setMatrixHoveredUri(null)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedUri(it.track.uri);
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                onPlayTrack(it.track.uri);
+                              }}
+                              style={{ left: `${it.xPct}%`, top: `${it.yPct}%` }}
+                              title={`${it.track.name} — Tier ${it.meta?.tier ?? '—'}${it.tierRank ? ` #${it.tierRank}` : ''} • Mood ${it.effectiveEnergy}/100`}
+                              className={`absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-full border bg-zinc-950/90 shadow-lg transition cursor-grab active:cursor-grabbing max-w-[175px] ${
+                                isSel
+                                  ? 'scale-110 border-white ring-2 ring-purple-400 z-40'
+                                  : isPlaying
+                                    ? 'border-emerald-400 ring-1 ring-emerald-400/50 z-30'
+                                    : isHovered
+                                      ? 'scale-105 border-white z-40'
+                                      : `${tierCls} hover:scale-105 hover:z-30 z-10`
+                              }`}
+                            >
+                              {img ? (
+                                <img
+                                  src={img}
+                                  alt={it.track.name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="w-6 h-6 rounded-full object-cover shrink-0 pointer-events-none"
+                                />
+                              ) : (
+                                <span className="w-6 h-6 rounded-full bg-zinc-800 flex items-center justify-center text-[9px] font-black text-white shrink-0">
+                                  {it.track.name.slice(0, 2)}
+                                </span>
+                              )}
+                              <span className="text-[10px] font-bold text-white truncate">
+                                {it.track.name}
+                              </span>
+                              {it.tierRank && (
+                                <span className="text-[9px] font-black text-amber-300 shrink-0">
+                                  #{it.tierRank}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        }
+
+                        return (
+                          <button
+                            key={it.track.uri}
+                            type="button"
+                            draggable
+                            onDragStart={(e) => {
+                              setMatrixDraggingUri(it.track.uri);
+                              e.dataTransfer.setData('text/plain', it.track.uri);
+                            }}
+                            onDragEnd={() => setMatrixDraggingUri(null)}
+                            onMouseEnter={() => setMatrixHoveredUri(it.track.uri)}
+                            onMouseLeave={() => setMatrixHoveredUri(null)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedUri(it.track.uri);
+                            }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              onPlayTrack(it.track.uri);
+                            }}
+                            style={{ left: `${it.xPct}%`, top: `${it.yPct}%` }}
+                            title={`${it.track.name} — Tier ${it.meta?.tier ?? '—'}${it.tierRank ? ` #${it.tierRank}` : ''} • Mood ${it.effectiveEnergy}/100`}
+                            className={`group absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full border-2 shadow-lg transition-transform cursor-grab active:cursor-grabbing ${
+                              isSel
+                                ? 'scale-125 border-white ring-2 ring-purple-400 z-40'
+                                : isPlaying
+                                  ? 'scale-110 border-emerald-400 z-30'
+                                  : isHovered
+                                    ? 'scale-125 border-white z-40'
+                                    : `${tierCls} hover:scale-125 hover:z-30 z-10`
+                            }`}
+                          >
+                            {img ? (
+                              <img
+                                src={img}
+                                alt={it.track.name}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full rounded-full object-cover pointer-events-none"
+                              />
+                            ) : (
+                              <span className="bg-zinc-800 w-full h-full rounded-full flex items-center justify-center text-[9px] font-black text-white">
+                                {it.track.name.slice(0, 2)}
+                              </span>
+                            )}
+                            {it.tierRank && (
+                              <span className="absolute -top-1.5 -right-1.5 px-1 py-0 rounded-full bg-black/90 border border-amber-300/70 text-[8px] font-black text-amber-300 leading-tight pointer-events-none">
+                                #{it.tierRank}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
                 {/* X Axis Scale Legend */}
-                <div className="pl-10 flex items-center justify-between text-[10px] text-zinc-400 font-semibold">
-                  <span>0 (D: Siêu trầm)</span>
-                  <span>28 (C: Nhẹ)</span>
-                  <span>48 (B: Vừa)</span>
-                  <span>68 (A: Mạnh)</span>
-                  <span>85–100 (S: Cực cháy)</span>
+                <div className="pl-16 flex items-center justify-between text-[10px] text-zinc-400 font-semibold">
+                  <span>0 (Siêu trầm)</span>
+                  <span>28 (Nhẹ)</span>
+                  <span>48 (Nhịp tươi)</span>
+                  <span>68 (Cao trào)</span>
+                  <span>85–100 (Cực cháy)</span>
                 </div>
               </div>
 
@@ -3106,162 +3384,181 @@ export function TierListView({
                       </form>
                     </div>
 
-                    {/* Current Genres (Tag #1 = ★ Primary 60%, click ★ on any tag to make Primary + optional % sliders) */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] text-zinc-400">Hiện tại:</span>
-                      {curGenres.length === 0 ? (
-                        <span className="text-[10px] text-zinc-500 italic">Chưa có</span>
-                      ) : (
-                        <>
-                          {curGenres.map((g, gIdx) => {
-                            const isPrimary = gIdx === 0;
-                            const pctPart = customArtistParts?.find((p) => p.target === g);
-                            const autoPct =
-                              curGenres.length === 1
-                                ? 100
-                                : isPrimary
-                                  ? 60
-                                  : Math.round(40 / (curGenres.length - 1));
-                            return (
-                              <span
-                                key={g}
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
-                                  isPrimary
-                                    ? 'bg-amber-400/20 border-amber-300/60 text-amber-100'
-                                    : 'bg-purple-500/25 border-purple-400/45 text-purple-100'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (!isPrimary) {
-                                      onUpdateArtistGenres(keys, [
-                                        g,
-                                        ...curGenres.filter((x) => x !== g),
-                                      ]);
-                                      setSurveyNotice(`Đã đặt "${g}" làm Thể loại Chính (Primary ★ 60%)`);
-                                    }
-                                  }}
-                                  title={
-                                    isPrimary
-                                      ? 'Thể loại Chính (Primary #1)'
-                                      : 'Bấm ★ để đẩy lên làm Thể loại Chính'
-                                  }
-                                  className={`cursor-pointer ${
-                                    isPrimary
-                                      ? 'text-amber-300'
-                                      : 'text-zinc-400 hover:text-amber-300'
-                                  }`}
-                                >
-                                  ★
-                                </button>
-                                <span>{g}</span>
-                                <span className="text-[9px] opacity-75 font-mono">
-                                  {pctPart ? `${pctPart.pct}%` : `${autoPct}%`}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setQuickConfigGenre((prev) => (prev === g ? null : g))
-                                  }
-                                  className="hover:text-cyan-300 cursor-pointer"
-                                  title="Cấu hình nhánh cha & tỉ lệ % cho thể loại này"
-                                >
-                                  <GitBranch className="w-2.5 h-2.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateArtistGenres(
-                                      keys,
-                                      curGenres.filter((x) => x !== g)
-                                    )
-                                  }
-                                  className="hover:text-rose-300 cursor-pointer"
-                                >
-                                  <X className="w-2.5 h-2.5" />
-                                </button>
-                              </span>
-                            );
-                          })}
-                          {curGenres.length >= 2 && (
-                            <button
-                              type="button"
-                              onClick={() => setShowArtistPctEditor((v) => !v)}
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
-                                customArtistParts || showArtistPctEditor
-                                  ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
-                                  : 'bg-white/5 border-white/15 text-zinc-300 hover:bg-white/15'
-                              }`}
-                            >
-                              {customArtistParts ? '✎ Đang chia % riêng' : '⚙ Chỉnh % cho nghệ sĩ này'}
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-
-                    {/* Inline Per-Artist Custom % Editor */}
-                    {showArtistPctEditor && curGenres.length >= 2 && artistKey && (() => {
-                      const activeParts: GenreWeightPart[] = curGenres.map((g, idx) => {
-                        const hit = customArtistParts?.find((p) => p.target === g);
-                        if (hit) return hit;
-                        return {
-                          target: g,
-                          pct: idx === 0 ? 60 : Math.round(40 / (curGenres.length - 1)),
-                        };
-                      });
-                      const total = activeParts.reduce((s, p) => s + p.pct, 0) || 1;
+                    {/* Current Genres (Tag #1 musical = ★ Primary 60%; non-musical identity tags get 0% Race weight) */}
+                    {(() => {
+                      const genreShares = computeArtistGenreShares(
+                        curGenres,
+                        customArtistParts ?? undefined,
+                        loadGenreAllocationMode()
+                      );
+                      const musicalGenres = curGenres.filter((g) => !isNonMusicalIdentityTag(g));
                       return (
-                        <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/30 space-y-2 text-[11px]">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-emerald-200">
-                              Tỉ lệ % riêng cho {primary?.name} (Bar Chart Race &amp; Screen Time):
-                            </span>
-                            {customArtistParts && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  saveArtistGenreWeightOverride(keys, []);
-                                  setArtistWeightsState(loadArtistGenreWeights());
-                                  onUpdateArtistGenres(keys, curGenres);
-                                  setSurveyNotice('Đã đưa về mặc định Primary 60% / Phụ 40%');
-                                }}
-                                className="text-[10px] text-zinc-400 hover:text-rose-300 underline cursor-pointer"
-                              >
-                                Về mặc định 60/40
-                              </button>
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] text-zinc-400">Hiện tại:</span>
+                            {genreShares.length === 0 ? (
+                              <span className="text-[10px] text-zinc-500 italic">Chưa có</span>
+                            ) : (
+                              <>
+                                {genreShares.map((sh) => {
+                                  const g = sh.genre;
+                                  return (
+                                    <span
+                                      key={g}
+                                      title={
+                                        sh.isIdentity
+                                          ? 'Nhãn danh tính nghệ sĩ (không tính % vào Bar Chart Race / Mood)'
+                                          : sh.isPrimary
+                                            ? `Thể loại Chính (${sh.pct}% Race)`
+                                            : `Thể loại phụ (${sh.pct}% Race)`
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                                        sh.isIdentity
+                                          ? 'bg-zinc-800/75 border-white/15 text-zinc-400'
+                                          : sh.isPrimary
+                                            ? 'bg-amber-400/20 border-amber-300/60 text-amber-100'
+                                            : 'bg-purple-500/25 border-purple-400/45 text-purple-100'
+                                      }`}
+                                    >
+                                      {!sh.isIdentity && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (!sh.isPrimary) {
+                                              const nextOrder = [
+                                                g,
+                                                ...curGenres.filter((x) => x !== g),
+                                              ];
+                                              onUpdateArtistGenres(keys, nextOrder);
+                                              setSurveyNotice(
+                                                `Đã đặt "${g}" làm Thể loại Chính (Primary ★ 60%)`
+                                              );
+                                            }
+                                          }}
+                                          title={
+                                            sh.isPrimary
+                                              ? 'Thể loại Chính (Primary #1)'
+                                              : 'Bấm ★ để đẩy lên làm Thể loại Chính'
+                                          }
+                                          className={`cursor-pointer ${
+                                            sh.isPrimary
+                                              ? 'text-amber-300'
+                                              : 'text-zinc-400 hover:text-amber-300'
+                                          }`}
+                                        >
+                                          ★
+                                        </button>
+                                      )}
+                                      <span>{g}</span>
+                                      <span className="text-[9px] opacity-75 font-mono">
+                                        {sh.isIdentity ? 'Danh tính • 0%' : `${sh.pct}%`}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setQuickConfigGenre((prev) => (prev === g ? null : g))
+                                        }
+                                        className="hover:text-cyan-300 cursor-pointer"
+                                        title="Cấu hình nhánh cha & tỉ lệ % cho thể loại này"
+                                      >
+                                        <GitBranch className="w-2.5 h-2.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateArtistGenres(
+                                            keys,
+                                            curGenres.filter((x) => x !== g)
+                                          )
+                                        }
+                                        className="hover:text-rose-300 cursor-pointer"
+                                      >
+                                        <X className="w-2.5 h-2.5" />
+                                      </button>
+                                    </span>
+                                  );
+                                })}
+                                {musicalGenres.length >= 2 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowArtistPctEditor((v) => !v)}
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                                      customArtistParts || showArtistPctEditor
+                                        ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                                        : 'bg-white/5 border-white/15 text-zinc-300 hover:bg-white/15'
+                                    }`}
+                                  >
+                                    {customArtistParts ? '✎ Đang chia % riêng' : '⚙ Chỉnh % cho nghệ sĩ này'}
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
-                          {activeParts.map((part, idx) => (
-                            <div key={part.target} className="flex items-center gap-2">
-                              <span className="w-28 truncate font-semibold text-white">
-                                {idx === 0 ? '★ ' : ''}
-                                {part.target}
-                              </span>
-                              <input
-                                type="range"
-                                min={5}
-                                max={95}
-                                step={5}
-                                value={part.pct}
-                                onChange={(e) => {
-                                  const v = Number(e.target.value);
-                                  const updated = activeParts.map((x, i) =>
-                                    i === idx ? { ...x, pct: v } : x
-                                  );
-                                  saveArtistGenreWeightOverride(keys, updated);
-                                  setArtistWeightsState(loadArtistGenreWeights());
-                                  onUpdateArtistGenres(keys, curGenres);
-                                }}
-                                className="flex-1 accent-emerald-400 cursor-pointer"
-                              />
-                              <span className="w-16 text-right font-mono text-emerald-300 font-bold">
-                                {Math.round((part.pct / total) * 100)}%
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+
+                          {/* Inline Per-Artist Custom % Editor (musical genres only) */}
+                          {showArtistPctEditor && musicalGenres.length >= 2 && artistKey && (() => {
+                            const activeParts: GenreWeightPart[] = musicalGenres.map((g, idx) => {
+                              const hit = customArtistParts?.find((p) => p.target === g);
+                              if (hit) return hit;
+                              return {
+                                target: g,
+                                pct: idx === 0 ? 60 : Math.round(40 / (musicalGenres.length - 1)),
+                              };
+                            });
+                            const total = activeParts.reduce((s, p) => s + p.pct, 0) || 1;
+                            return (
+                              <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/30 space-y-2 text-[11px]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-emerald-200">
+                                    Tỉ lệ % riêng cho {primary?.name} (Bar Chart Race &amp; Screen Time):
+                                  </span>
+                                  {customArtistParts && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        saveArtistGenreWeightOverride(keys, []);
+                                        setArtistWeightsState(loadArtistGenreWeights());
+                                        onUpdateArtistGenres(keys, curGenres);
+                                        setSurveyNotice('Đã đưa về mặc định Primary 60% / Phụ 40%');
+                                      }}
+                                      className="text-[10px] text-zinc-400 hover:text-rose-300 underline cursor-pointer"
+                                    >
+                                      Về mặc định 60/40
+                                    </button>
+                                  )}
+                                </div>
+                                {activeParts.map((part, idx) => (
+                                  <div key={part.target} className="flex items-center gap-2">
+                                    <span className="w-28 truncate font-semibold text-white">
+                                      {idx === 0 ? '★ ' : ''}
+                                      {part.target}
+                                    </span>
+                                    <input
+                                      type="range"
+                                      min={5}
+                                      max={95}
+                                      step={5}
+                                      value={part.pct}
+                                      onChange={(e) => {
+                                        const v = Number(e.target.value);
+                                        const updated = activeParts.map((x, i) =>
+                                          i === idx ? { ...x, pct: v } : x
+                                        );
+                                        saveArtistGenreWeightOverride(keys, updated);
+                                        setArtistWeightsState(loadArtistGenreWeights());
+                                        onUpdateArtistGenres(keys, curGenres);
+                                      }}
+                                      className="flex-1 accent-emerald-400 cursor-pointer"
+                                    />
+                                    <span className="w-16 text-right font-mono text-emerald-300 font-bold">
+                                      {Math.round((part.pct / total) * 100)}%
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                        </>
                       );
                     })()}
 

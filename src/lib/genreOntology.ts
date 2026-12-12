@@ -550,6 +550,110 @@ export function isGenreMetaKey(key: string): boolean {
   return key.startsWith('__');
 }
 
+const NON_MUSICAL_IDENTITY_EXACT = new Set([
+  'vtuber',
+  'virtual youtuber',
+  'virtual singer',
+  'vsinger',
+  'virtual idol',
+  'virtual artist',
+  'virtual talent',
+  'hololive',
+  'nijisanji',
+  'utaite',
+  'cover artist',
+  'youtuber',
+  'streamer',
+  'tiktok',
+  'tiktoker',
+  'seiyuu',
+  'voice actor',
+  'voice actress',
+  'character song',
+  'seen live',
+  'favorites',
+  'favourite',
+  'music',
+]);
+
+const NON_MUSICAL_IDENTITY_RE =
+  /\b(vtuber|virtual\s*(youtuber|singer|idol|artist|talent)|vsinger|utaite|hololive|nijisanji|seiyuu|youtuber)\b/i;
+
+/**
+ * Returns true when a tag describes artist persona/medium (e.g. vtuber, virtual singer, utaite)
+ * rather than musical genre — excluded from Race % allocation and Primary ★ priority.
+ */
+export function isNonMusicalIdentityTag(raw: string): boolean {
+  const cleaned = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!cleaned) return false;
+  return NON_MUSICAL_IDENTITY_EXACT.has(cleaned) || NON_MUSICAL_IDENTITY_RE.test(cleaned);
+}
+
+export interface ComputedGenreShare {
+  genre: string;
+  pct: number;
+  isIdentity: boolean;
+  isPrimary: boolean;
+}
+
+/**
+ * Computes normalized Race % shares for an artist's genre list, giving 0% to non-musical
+ * identity tags (vtuber, virtual singer, etc.) whenever musical genres are present.
+ */
+export function computeArtistGenreShares(
+  genres: string[],
+  customParts?: GenreWeightPart[],
+  allocMode: 'primary_60_40' | 'primary_100' | 'equal' = 'primary_60_40'
+): ComputedGenreShare[] {
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of genres) {
+    const g = raw.trim().toLowerCase();
+    if (g && !seen.has(g)) {
+      seen.add(g);
+      deduped.push(g);
+    }
+  }
+  const musical = deduped.filter((g) => !isNonMusicalIdentityTag(g));
+  const musicalCount = musical.length;
+  const primaryGenre = musical[0] ?? null;
+
+  const customMusicalTotal =
+    musicalCount > 0 && customParts
+      ? musical.reduce((sum, g) => {
+          const hit = customParts.find((p) => p.target.trim().toLowerCase() === g);
+          return sum + (hit && hit.pct > 0 ? hit.pct : 0);
+        }, 0)
+      : 0;
+
+  return deduped.map((g) => {
+    const isIdentity = isNonMusicalIdentityTag(g);
+    if (isIdentity || musicalCount === 0) {
+      return { genre: g, pct: 0, isIdentity: true, isPrimary: false };
+    }
+    const isPrimary = g === primaryGenre;
+    if (customParts && customMusicalTotal > 0) {
+      const hit = customParts.find((p) => p.target.trim().toLowerCase() === g);
+      const rawPct = hit && hit.pct > 0 ? hit.pct : 0;
+      return {
+        genre: g,
+        pct: Math.round((rawPct / customMusicalTotal) * 100),
+        isIdentity: false,
+        isPrimary,
+      };
+    }
+    let pct: number;
+    if (musicalCount === 1 || allocMode === 'primary_100') {
+      pct = isPrimary ? 100 : 0;
+    } else if (allocMode === 'equal') {
+      pct = Math.round(100 / musicalCount);
+    } else {
+      pct = isPrimary ? 60 : Math.round(40 / (musicalCount - 1));
+    }
+    return { genre: g, pct, isIdentity: false, isPrimary };
+  });
+}
+
 export interface TrackClassificationHealth {
   status: 'verified' | 'uncertain' | 'warning' | 'ok';
   reasons: string[];
@@ -579,12 +683,13 @@ export function analyzeTrackClassificationHealth(
   const curGenres = Array.from(
     new Set(curRaw.map((g) => g.trim().toLowerCase()).filter(Boolean))
   );
+  const musicalGenres = curGenres.filter((g) => !isNonMusicalIdentityTag(g));
 
   const onlineTags = Array.from(
     new Set(
       (options.onlineSignals ?? [])
         .map((s) => normalizeGenreName(s.genre))
-        .filter((g) => Boolean(g) && g !== 'music')
+        .filter((g) => Boolean(g) && g !== 'music' && !isNonMusicalIdentityTag(g))
     )
   );
 
@@ -598,21 +703,29 @@ export function analyzeTrackClassificationHealth(
   if (curGenres.length === 0) {
     reasons.push('Nghệ sĩ chưa có thẻ thể loại nào');
     for (const t of onlineTags) suggestedFixTags.push(t);
+  } else if (musicalGenres.length === 0) {
+    reasons.push(
+      `Chỉ có nhãn danh tính (${curGenres.slice(0, 2).join(', ')}) — chưa có thể loại âm nhạc`
+    );
+    for (const t of onlineTags) suggestedFixTags.push(t);
   } else {
     // 1) Coarse iTunes / generic single tag check (like Galdive -> ['ambient'])
-    if (curGenres.length === 1 && ['ambient', 'pop', 'alternative', 'rock', 'music'].includes(curGenres[0])) {
-      if (onlineTags.length > 0 && !onlineTags.includes(curGenres[0])) {
+    if (
+      musicalGenres.length === 1 &&
+      ['ambient', 'pop', 'alternative', 'rock', 'music'].includes(musicalGenres[0])
+    ) {
+      if (onlineTags.length > 0 && !onlineTags.includes(musicalGenres[0])) {
         reasons.push(
-          `Đang gắn thẻ rộng "${curGenres[0]}" nhưng Tool quét ra: ${onlineTags.slice(0, 3).join(', ')}`
+          `Đang gắn thẻ rộng "${musicalGenres[0]}" nhưng Tool quét ra: ${onlineTags.slice(0, 3).join(', ')}`
         );
         for (const t of onlineTags) suggestedFixTags.push(t);
-      } else if (curGenres[0] === 'ambient' && ((options.bpm ?? 0) >= 100 || options.energy >= 42)) {
+      } else if (musicalGenres[0] === 'ambient' && ((options.bpm ?? 0) >= 100 || options.energy >= 42)) {
         reasons.push('Đang gắn "ambient" nhưng nhịp/năng lượng bài hát không trầm như ambient');
       }
     }
 
     // 2) Genre expectation vs Measured BPM / Calibrated Mood contradiction
-    const knownEnergies = curGenres
+    const knownEnergies = musicalGenres
       .map((g) => getCanonicalDef(normalizeGenreName(g))?.typicalEnergy)
       .filter((e): e is number => typeof e === 'number');
     if (knownEnergies.length > 0 && (options.isCalibrated || typeof options.bpm === 'number')) {
@@ -624,11 +737,11 @@ export function analyzeTrackClassificationHealth(
       const diff = options.energy - expected;
       if (diff >= 28 && options.energy >= 60) {
         reasons.push(
-          `Thẻ (${curGenres[0]}) thiên nhẹ (~${Math.round(expected)}) nhưng bài đo được mạnh (${options.energy}/100)`
+          `Thẻ (${musicalGenres[0]}) thiên nhẹ (~${Math.round(expected)}) nhưng bài đo được mạnh (${options.energy}/100)`
         );
       } else if (diff <= -28 && options.energy <= 45) {
         reasons.push(
-          `Thẻ (${curGenres[0]}) thiên mạnh (~${Math.round(expected)}) nhưng bài khá nhẹ (${options.energy}/100)`
+          `Thẻ (${musicalGenres[0]}) thiên mạnh (~${Math.round(expected)}) nhưng bài khá nhẹ (${options.energy}/100)`
         );
       }
     }
@@ -637,7 +750,7 @@ export function analyzeTrackClassificationHealth(
     if (
       reasons.length === 0 &&
       onlineTags.length >= 2 &&
-      !curGenres.some((g) => onlineTags.includes(normalizeGenreName(g)))
+      !musicalGenres.some((g) => onlineTags.includes(normalizeGenreName(g)))
     ) {
       reasons.push(
         `Chưa khớp gợi ý Tool (${onlineTags.slice(0, 3).join(', ')})`

@@ -684,6 +684,9 @@ function normalizeFetchedGenre(raw: string): string {
   return ELECTRON_GENRE_ALIAS[clean] ?? clean;
 }
 
+const NON_MUSICAL_MB_TAG_RE =
+  /\b(vtuber|virtual\s*(youtuber|singer|idol|artist|talent)|vsinger|utaite|hololive|nijisanji|seiyuu|voice actor|voice actress|youtuber|streamer|seen live|favorites|favourite)\b/i;
+
 async function lookupMusicBrainzArtistInfo(
   artistName: string
 ): Promise<{ tags: string[]; country: string | null }> {
@@ -716,7 +719,7 @@ async function lookupMusicBrainzArtistInfo(
       .slice(0, 4)
       .map((t) => normalizeFetchedGenre(t.name!))
       .filter(
-        (g) => g.length > 1 && g.length < 36 && !['seen live', 'favorites', 'favourite'].includes(g)
+        (g) => g.length > 1 && g.length < 36 && !NON_MUSICAL_MB_TAG_RE.test(g)
       );
     if (country === 'VN' || country?.toLowerCase() === 'vietnam') {
       if (!tags.includes('v-pop')) tags.unshift('v-pop');
@@ -786,7 +789,7 @@ ipcMain.handle(
     const seen = new Set<string>();
     const push = (raw: string, reason: string, weight: number) => {
       const g = normalizeFetchedGenre(raw);
-      if (!g || g === 'music' || seen.has(g)) return;
+      if (!g || g === 'music' || NON_MUSICAL_MB_TAG_RE.test(g) || seen.has(g)) return;
       seen.add(g);
       out.push({ genre: g, reason, weight });
     };

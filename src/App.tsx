@@ -71,7 +71,9 @@ import {
   fetchTopTracks,
   fetchUserPlaylists,
   getValidTokens,
+  loadArtistGenreWeights,
   loadCachedArtistGenres,
+  loadGenreAllocationMode,
   playTrackUris,
   queueTracksBatch,
   removeTrackFromPlaylist,
@@ -80,6 +82,7 @@ import {
   saveBatchArtistGenresOverride,
   saveCachedArtistGenres,
 } from './lib/spotifyApi';
+import { computeArtistGenreShares } from './lib/genreOntology';
 import { formatMinutes, formatRelativeDays, formatShortDate } from './lib/statFormat';
 import { DataSyncPanel } from './components/DataSyncPanel';
 import { PlayerBar } from './components/PlayerBar';
@@ -4346,48 +4349,68 @@ export function App() {
                                       .map(([g]) => g)
                                       .filter((g) => !curG.includes(g))
                                       .slice(0, 6);
+                                    const primaryArtistKey = primary?.name?.toLowerCase() ?? primary?.id ?? '';
+                                    const shareList = computeArtistGenreShares(
+                                      curG,
+                                      primaryArtistKey ? loadArtistGenreWeights()[primaryArtistKey] : undefined,
+                                      loadGenreAllocationMode()
+                                    );
                                     return (
                                       <div className="space-y-1.5">
                                         <div className="flex flex-wrap items-center gap-1">
                                           <span className="text-[9px] text-purple-300 font-bold">
                                             Thể loại (Race ★60/40):
                                           </span>
-                                          {curG.map((g, gIdx) => (
+                                          {shareList.map((sh) => (
                                             <span
-                                              key={g}
+                                              key={sh.genre}
+                                              title={
+                                                sh.isIdentity
+                                                  ? 'Nhãn danh tính nghệ sĩ (không tính % vào Bar Chart Race / Mood)'
+                                                  : sh.isPrimary
+                                                    ? `Thể loại Chính (${sh.pct}% Race)`
+                                                    : `Thể loại phụ (${sh.pct}% Race)`
+                                              }
                                               className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] ${
-                                                gIdx === 0
-                                                  ? 'bg-amber-400/20 text-amber-200 font-bold'
-                                                  : 'bg-purple-500/20 text-purple-200'
+                                                sh.isIdentity
+                                                  ? 'bg-zinc-800/80 text-zinc-400 border border-white/10'
+                                                  : sh.isPrimary
+                                                    ? 'bg-amber-400/20 text-amber-200 font-bold'
+                                                    : 'bg-purple-500/20 text-purple-200'
                                               }`}
                                             >
-                                              <button
-                                                type="button"
-                                                onClick={() => {
-                                                  if (gIdx !== 0) {
-                                                    saveArtistGenresOverride(keys, [
-                                                      g,
-                                                      ...curG.filter((x) => x !== g),
-                                                    ]);
-                                                    setArtistGenresMap(loadCachedArtistGenres());
+                                              {!sh.isIdentity && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    if (!sh.isPrimary) {
+                                                      saveArtistGenresOverride(keys, [
+                                                        sh.genre,
+                                                        ...curG.filter((x) => x !== sh.genre),
+                                                      ]);
+                                                      setArtistGenresMap(loadCachedArtistGenres());
+                                                    }
+                                                  }}
+                                                  title={
+                                                    sh.isPrimary
+                                                      ? `Primary #1 (${sh.pct}%)`
+                                                      : 'Đặt làm Primary #1'
                                                   }
-                                                }}
-                                                title={
-                                                  gIdx === 0
-                                                    ? 'Primary #1 (60%)'
-                                                    : 'Đặt làm Primary #1'
-                                                }
-                                                className="hover:text-amber-300 cursor-pointer"
-                                              >
-                                                ★
-                                              </button>
-                                              {g}
+                                                  className="hover:text-amber-300 cursor-pointer"
+                                                >
+                                                  ★
+                                                </button>
+                                              )}
+                                              {sh.genre}
+                                              <span className="opacity-70 font-mono text-[8px]">
+                                                {sh.isIdentity ? '0%' : `${sh.pct}%`}
+                                              </span>
                                               <button
                                                 type="button"
                                                 onClick={() => {
                                                   saveArtistGenresOverride(
                                                     keys,
-                                                    curG.filter((x) => x !== g)
+                                                    curG.filter((x) => x !== sh.genre)
                                                   );
                                                   setArtistGenresMap(loadCachedArtistGenres());
                                                 }}

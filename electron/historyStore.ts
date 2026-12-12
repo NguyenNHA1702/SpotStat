@@ -1335,6 +1335,40 @@ function parseEncodedWeightRules(
  * ('primary_60_40' default: #1 tag 60% + remaining 40%, 'primary_100', 'equal'),
  * and genre-level % compositions ('__genre_weights__').
  */
+const NON_MUSICAL_RACE_TAGS = new Set([
+  'vtuber',
+  'virtual youtuber',
+  'virtual singer',
+  'vsinger',
+  'virtual idol',
+  'virtual artist',
+  'virtual talent',
+  'hololive',
+  'nijisanji',
+  'utaite',
+  'cover artist',
+  'youtuber',
+  'streamer',
+  'tiktok',
+  'tiktoker',
+  'seiyuu',
+  'voice actor',
+  'voice actress',
+  'character song',
+  'seen live',
+  'favorites',
+  'favourite',
+  'music',
+]);
+
+const NON_MUSICAL_RACE_RE =
+  /\b(vtuber|virtual\s*(youtuber|singer|idol|artist|talent)|vsinger|utaite|hololive|nijisanji|seiyuu|youtuber)\b/i;
+
+function isNonMusicalRaceTag(raw: string): boolean {
+  const cleaned = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  return Boolean(cleaned) && (NON_MUSICAL_RACE_TAGS.has(cleaned) || NON_MUSICAL_RACE_RE.test(cleaned));
+}
+
 function resolveArtistGenreShares(
   artists: string[],
   artistGenresMap: Record<string, string[]>
@@ -1350,7 +1384,7 @@ function resolveArtistGenreShares(
   const baseShares = new Map<string, { displayName: string; ratio: number }>();
   const addBase = (tag: string, ratio: number) => {
     const k = tag.trim().toLowerCase();
-    if (!k || ratio <= 0) return;
+    if (!k || ratio <= 0 || isNonMusicalRaceTag(k)) return;
     const prev = baseShares.get(k);
     if (prev) prev.ratio += ratio;
     else baseShares.set(k, { displayName: tag.trim(), ratio });
@@ -1358,24 +1392,28 @@ function resolveArtistGenreShares(
 
   // Check if any artist on the track has a custom per-artist % weight override
   const matchedArtistsWithRules = artists
-    .map((a) => ({ name: a, rules: artistWeights.get(a.toLowerCase()) }))
-    .filter((x) => x.rules && x.rules.length > 0);
+    .map((a) => ({
+      name: a,
+      rules: (artistWeights.get(a.toLowerCase()) ?? []).filter((r) => !isNonMusicalRaceTag(r.target)),
+    }))
+    .filter((x) => x.rules.length > 0);
 
   if (matchedArtistsWithRules.length > 0) {
     const artWeight = 1 / matchedArtistsWithRules.length;
     for (const item of matchedArtistsWithRules) {
-      for (const r of item.rules!) {
-        addBase(r.target, artWeight * r.ratio);
+      const sumRatio = item.rules.reduce((s, r) => s + r.ratio, 0) || 1;
+      for (const r of item.rules) {
+        addBase(r.target, artWeight * (r.ratio / sumRatio));
       }
     }
   } else {
-    // Collect unique genres in preserved priority order (first tag = Primary!)
+    // Collect unique musical genres in preserved priority order (ignoring identity tags like vtuber / virtual singer)
     const ordered: string[] = [];
     const seen = new Set<string>();
     for (const a of artists) {
       for (const g of artistGenresMap[a.toLowerCase()] ?? []) {
         const k = g.trim().toLowerCase();
-        if (k && !seen.has(k)) {
+        if (k && !isNonMusicalRaceTag(k) && !seen.has(k)) {
           seen.add(k);
           ordered.push(g.trim());
         }
