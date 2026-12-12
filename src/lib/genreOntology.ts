@@ -330,6 +330,10 @@ export interface GenreSuggestion {
 const VIETNAMESE_CHAR_RE = /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i;
 const JAPANESE_CHAR_RE = /[\u3040-\u309f\u30a0-\u30ff]/;
 const HANGUL_CHAR_RE = /[\uac00-\ud7af]/;
+const VOCALOID_VOICEBANK_RE =
+  /(hatsune miku|kasane teto|teto kasane|kaai yuki|yuki kaai|kagamine|megurine luka|gumi\b|megpoid|kafu\b|v flower|v4 flower|ci flower|zundamon|ia\b|kaito\b|meiko\b|camui gakupo|gackpoid|yuzuki yukari|kizuna akari|otomachi una|adachi rei|namine ritsu|utane uta|defoko|tsurumaki maki|haruno sora|fukase\b|eleanor forte|solaria\b|chis-a|yi xi\b|vocaloid|utau\b|synthesizer v|synthv|cevio|voicevox)/i;
+const JAPANESE_ROMAJI_RE =
+  /\b(ikanaide|shounen|syoujo|shoujo|kotoba|kokoro|sayonara|yume|hikari|sekai|mirai|sora|kaze|sakura|yoru|namida|koi|kimi|boku|watashi|arigatou|hontou|zenbu|itsumo|dake|kono|ano|monogatari|utau|uta)\b/i;
 
 /**
  * Infers rich, metadata-backed genre suggestions (including genres NOT yet in the user's library!)
@@ -391,9 +395,15 @@ export function suggestTrackGenresFromMetadata(
   }
 
   // 1) Title / Album / Artist Metadata Cues
-  if (/(hatsune miku|kasane teto|kagamine|kafu|zundamon|v flower|gumi|luka|vocaloid|utau|synthesizer v)/i.test(fullText)) {
-    add('vocaloid', 98, 'Metadata ca sĩ Vocaloid/SynthV');
-    add('electronic', 68, 'Nền synth Vocaloid');
+  if (VOCALOID_VOICEBANK_RE.test(fullText) || VOCALOID_VOICEBANK_RE.test(siblingText)) {
+    const isDirect = VOCALOID_VOICEBANK_RE.test(fullText);
+    add(
+      'vocaloid',
+      isDirect ? 98 : 82,
+      isDirect ? 'Metadata ca sĩ Vocaloid / SynthV' : 'Nghệ sĩ thường sản xuất Vocaloid'
+    );
+    add('electronic', 66, 'Nền synth Vocaloid');
+    add('j-pop', 64, 'Thị trường nhạc Vocaloid');
   }
   if (/(original soundtrack|\bost\b|opening|ending|theme song|insert song|\bop\b|\bed\b|tv size|anime)/i.test(fullText)) {
     add('anime', 92, 'Từ khóa OST / Opening / Ending');
@@ -432,11 +442,17 @@ export function suggestTrackGenresFromMetadata(
     add('metalcore', 85, 'Từ khóa Metal');
   }
 
-  // 2) Script / Language heuristics from Track/Artist names AND sibling tracks by the same artist
-  if (JAPANESE_CHAR_RE.test(fullText) || JAPANESE_CHAR_RE.test(siblingText)) {
+  // 2) Script / Language / Romaji heuristics from Track/Artist names AND sibling tracks by the same artist
+  if (
+    JAPANESE_CHAR_RE.test(fullText) ||
+    JAPANESE_CHAR_RE.test(siblingText) ||
+    JAPANESE_ROMAJI_RE.test(fullText)
+  ) {
     const srcReason = JAPANESE_CHAR_RE.test(fullText)
       ? 'Nhận diện tiếng Nhật'
-      : 'Cùng nghệ sĩ có bài tiếng Nhật';
+      : JAPANESE_ROMAJI_RE.test(fullText)
+        ? 'Từ khóa Romaji tiếng Nhật'
+        : 'Cùng nghệ sĩ có bài tiếng Nhật';
     if ((options.bpm ?? 0) >= 150 || (options.energy ?? 50) >= 75) {
       add('j-rock', 78, `${srcReason} + năng lượng cao`);
     }
@@ -482,6 +498,16 @@ export function suggestTrackGenresFromMetadata(
     add('j-rock', 64, 'Cùng họ nhạc Nhật');
     add('anime', 66, 'Gắn kết Anisong');
   }
+  if (hasExact('anime') || hasExact('soundtrack')) {
+    add('j-pop', 68, 'Nhạc Anime thường thuộc J-Pop');
+    add('j-rock', eVal >= 66 ? 66 : 54, 'Anime Rock / Opening');
+    add('vocaloid', 62, 'Cộng đồng Anisong / Doujin');
+  }
+  if (hasExact('vocaloid')) {
+    add('j-pop', 68, 'Vocaloid J-Pop');
+    add('j-rock', eVal >= 68 ? 70 : 54, 'Vocaloid Rock');
+    add('electronic', 66, 'Nhạc điện tử / Synth');
+  }
   if (hasWord('rock') || hasWord('metal')) {
     add('alternative rock', 72, 'Nhánh chuẩn của Rock');
     add('hard rock', eVal >= 76 ? 80 : 60, 'Nhánh Rock mạnh');
@@ -507,18 +533,25 @@ export function suggestTrackGenresFromMetadata(
     if (eVal >= 50) add('shoegaze', 56, 'Nhánh Alt/Indie');
   }
 
-  // 4) BPM + Waveform / Energy Acoustic signature cues
+  // 4) BPM + Waveform / Energy Acoustic signature cues (kept gentle so metadata/semantic tags win)
   const bpm = options.bpm ?? 0;
   const energy = options.energy ?? 55;
   if (bpm >= 165) {
-    add('drum and bass', 65, `Nhịp ${bpm} BPM nhanh`);
-    add('breakcore', energy >= 86 ? 70 : 50, `Nhịp ${bpm} BPM`);
-  } else if (bpm >= 120 && bpm <= 135 && energy >= 66) {
-    add('house', 62, `Nhịp ${bpm} BPM chuẩn House`);
-    add('synthpop', 58, `Nhịp ${bpm} BPM`);
+    add('drum and bass', 56, `Nhịp ${bpm} BPM nhanh`);
+    add('breakcore', energy >= 86 ? 60 : 44, `Nhịp ${bpm} BPM`);
+  } else if (
+    bpm >= 120 &&
+    bpm <= 135 &&
+    energy >= 66 &&
+    !hasExact('anime') &&
+    !hasExact('vocaloid') &&
+    !hasWord('rock')
+  ) {
+    add('house', 52, `Nhịp ${bpm} BPM`);
+    add('synthpop', 50, `Nhịp ${bpm} BPM`);
   } else if (bpm > 0 && bpm <= 92 && energy <= 44) {
-    add('lo-fi', 62, `Nhịp chậm ${bpm} BPM`);
-    add('ballad', 60, `Nhịp chậm ${bpm} BPM`);
+    add('lo-fi', 54, `Nhịp chậm ${bpm} BPM`);
+    add('ballad', 52, `Nhịp chậm ${bpm} BPM`);
   }
 
   return Array.from(suggestions.entries())

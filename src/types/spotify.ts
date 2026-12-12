@@ -98,7 +98,11 @@ export interface SpotifyBridge {
     openAtLogin: boolean;
   }) => Promise<{ minimizeToTray: boolean; openAtLogin: boolean }>;
   enrichArtistGenres: (artistNames: string[]) => Promise<Record<string, string[]>>;
-  inspectTrackGenres?: (params: { trackName: string; artistName: string }) => Promise<{
+  inspectTrackGenres?: (params: {
+    trackName: string;
+    artistName: string;
+    artistNames?: string[];
+  }) => Promise<{
     signals: Array<{ genre: string; reason: string; weight: number }>;
     country: string | null;
   }>;

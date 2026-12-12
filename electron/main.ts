@@ -762,9 +762,18 @@ async function lookupItunesArtistGenre(artistName: string): Promise<string[]> {
 
 ipcMain.handle(
   'genres:inspect-track',
-  async (_event, params: { trackName: string; artistName: string }) => {
+  async (_event, params: { trackName: string; artistName: string; artistNames?: string[] }) => {
     const trackName = (params?.trackName ?? '').trim();
-    const artistName = (params?.artistName ?? '').trim();
+    const cleanTrackTitle = trackName.replace(/\s*\(feat\.[^)]+\)/gi, '').trim();
+    const artistNames = Array.from(
+      new Set(
+        [params?.artistName, ...(params?.artistNames ?? [])]
+          .map((x) => (x ?? '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 3);
+    const artistName = artistNames[0] ?? '';
+
     const out: Array<{ genre: string; reason: string; weight: number }> = [];
     const seen = new Set<string>();
     const push = (raw: string, reason: string, weight: number) => {
@@ -774,11 +783,79 @@ ipcMain.handle(
       out.push({ genre: g, reason, weight });
     };
 
-    const [mb, itunesSong, itunesVn] = await Promise.all([
-      artistName ? lookupMusicBrainzArtistInfo(artistName) : Promise.resolve({ tags: [], country: null }),
+    const [mbArtists, mbRecordingTags, vocadbTags, itunesSong, itunesVn] = await Promise.all([
+      Promise.all(artistNames.map((a) => lookupMusicBrainzArtistInfo(a))),
+      (async () => {
+        if (!cleanTrackTitle || !artistName) return [] as string[];
+        try {
+          const url = `https://musicbrainz.org/ws/2/recording/?query=recording:%22${encodeURIComponent(
+            cleanTrackTitle
+          )}%22%20AND%20artist:%22${encodeURIComponent(artistName)}%22&fmt=json&limit=2`;
+          const res = await fetch(url, {
+            headers: {
+              'User-Agent': 'SpotStats/1.0 (https://github.com/NguyenNHA1702/SpotStat)',
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(4500),
+          });
+          if (!res.ok) return [] as string[];
+          const json = (await res.json()) as {
+            recordings?: Array<{ tags?: Array<{ name?: string; count?: number }> }>;
+          };
+          const tags: string[] = [];
+          for (const rec of json.recordings ?? []) {
+            for (const t of rec.tags ?? []) {
+              if (t.name && (t.count ?? 0) >= 1) tags.push(t.name);
+            }
+          }
+          return tags.slice(0, 5);
+        } catch {
+          return [] as string[];
+        }
+      })(),
+      (async () => {
+        if (!cleanTrackTitle) return [] as string[];
+        try {
+          const res = await fetch(
+            `https://vocadb.net/api/songs?query=${encodeURIComponent(
+              cleanTrackTitle
+            )}&maxResults=3&nameMatchMode=Auto&fields=Tags`,
+            {
+              headers: {
+                'User-Agent': 'SpotStats/1.0 (https://github.com/NguyenNHA1702/SpotStat)',
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(3500),
+            }
+          );
+          if (!res.ok) return [] as string[];
+          const json = (await res.json()) as {
+            items?: Array<{
+              artistString?: string;
+              name?: string;
+              defaultName?: string;
+              tags?: Array<{ tag?: { name?: string } }>;
+            }>;
+          };
+          const lowerArtists = artistNames.map((a) => a.toLowerCase());
+          const matched = (json.items ?? []).find((it) => {
+            const artStr = (it.artistString ?? '').toLowerCase();
+            return lowerArtists.some((a) => artStr.includes(a));
+          });
+          if (!matched) return [] as string[];
+          const list = ['vocaloid'];
+          for (const tw of matched.tags ?? []) {
+            const tn = tw.tag?.name?.trim();
+            if (tn) list.push(tn);
+          }
+          return list.slice(0, 5);
+        } catch {
+          return [] as string[];
+        }
+      })(),
       (async () => {
         try {
-          const q = `${trackName} ${artistName}`.trim();
+          const q = `${cleanTrackTitle} ${artistName}`.trim();
           const res = await fetch(
             `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=2`,
             { signal: AbortSignal.timeout(4500) }
@@ -794,7 +871,7 @@ ipcMain.handle(
       })(),
       (async () => {
         try {
-          const q = `${trackName} ${artistName}`.trim();
+          const q = `${cleanTrackTitle} ${artistName}`.trim();
           const res = await fetch(
             `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&country=vn&entity=song&limit=1`,
             { signal: AbortSignal.timeout(4000) }
@@ -810,12 +887,22 @@ ipcMain.handle(
       })(),
     ]);
 
-    for (const t of mb.tags) {
-      push(
-        t,
-        mb.country ? `MusicBrainz (${mb.country})` : 'MusicBrainz tags',
-        mb.country === 'VN' && t === 'v-pop' ? 96 : 90
-      );
+    let primaryCountry: string | null = null;
+    for (const mb of mbArtists) {
+      if (!primaryCountry && mb.country) primaryCountry = mb.country;
+      for (const t of mb.tags) {
+        push(
+          t,
+          mb.country ? `MusicBrainz (${mb.country})` : 'MusicBrainz tags',
+          mb.country === 'VN' && t === 'v-pop' ? 96 : 90
+        );
+      }
+    }
+    for (const t of mbRecordingTags) {
+      push(t, 'MusicBrainz Recording', 92);
+    }
+    for (const t of vocadbTags) {
+      push(t, 'VocaDB', t.toLowerCase() === 'vocaloid' ? 98 : 88);
     }
     for (const g of itunesSong) {
       push(g, 'iTunes Song metadata', 86);
@@ -824,7 +911,7 @@ ipcMain.handle(
       push(itunesVn.primaryGenreName, 'iTunes VN Store', 84);
     }
 
-    return { signals: out, country: mb.country };
+    return { signals: out, country: primaryCountry };
   }
 );
 

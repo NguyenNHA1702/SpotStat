@@ -366,6 +366,7 @@ export function TierListView({
     inspectFn({
       trackName: tr.name,
       artistName: tr.artists?.[0]?.name ?? '',
+      artistNames: (tr.artists ?? []).map((a) => a.name),
     })
       .then((res) => {
         if (!cancelled && res) {
