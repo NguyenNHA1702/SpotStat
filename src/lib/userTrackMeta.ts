@@ -172,12 +172,13 @@ export function applyRelativeEnergyComparison(
   refEnergy: number,
   deltaFromRef: number
 ) {
-  const nextEnergy = Math.max(8, Math.min(98, Math.round(refEnergy + deltaFromRef)));
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+  const nextEnergy = Math.max(0, Math.min(100, round2(refEnergy + deltaFromRef)));
   // Blend slightly if target already had an extreme score in same direction
   const finalEnergy =
-    deltaFromRef === 0 ? Math.round((targetCurEnergy + refEnergy) / 2) : nextEnergy;
+    deltaFromRef === 0 ? Math.max(0, Math.min(100, round2((targetCurEnergy + refEnergy) / 2))) : nextEnergy;
   const manualMood: ManualMoodBucket =
-    finalEnergy >= 66 ? 'peak' : finalEnergy <= 42 ? 'chill' : 'mid';
+    finalEnergy >= 68 ? 'peak' : finalEnergy <= 42 ? 'chill' : 'mid';
   saveTrackUserMeta(targetTrack, {
     manualEnergy: finalEnergy,
     manualMood,

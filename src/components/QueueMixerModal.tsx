@@ -2202,6 +2202,7 @@ export function QueueMixerModal({
                                 type="range"
                                 min={0}
                                 max={100}
+                                step={0.1}
                                 value={nowMood.energy}
                                 onChange={(e) => {
                                   const v = Number(e.target.value);
@@ -2650,8 +2651,9 @@ export function QueueMixerModal({
                                   <div className="flex items-center gap-1.5 ml-1">
                                     <input
                                       type="range"
-                                      min={8}
-                                      max={98}
+                                      min={0}
+                                      max={100}
+                                      step={0.1}
                                       value={userMeta.manualEnergy ?? mood.energy}
                                       onChange={(e) =>
                                         saveTrackUserMeta(track, {

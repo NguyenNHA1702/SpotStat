@@ -128,9 +128,9 @@ const INTENSITY_TIERS: IntensityTierConfig[] = [
     label: 'A',
     title: 'Mạnh / Cao Trào',
     min: 68,
-    max: 84,
+    max: 84.99,
     lowLabel: '68 • Nhịp nhanh',
-    highLabel: '84 • Gần S',
+    highLabel: '84.99 • Gần S',
     badgeClass: 'from-amber-400 to-orange-500 text-black',
     rowBorder: 'border-amber-400/35 bg-amber-500/[0.05]',
     spectrumBg: 'from-yellow-400/40 via-amber-500/65 to-orange-500/80',
@@ -141,9 +141,9 @@ const INTENSITY_TIERS: IntensityTierConfig[] = [
     label: 'B',
     title: 'Vừa / Groove',
     min: 48,
-    max: 67,
+    max: 67.99,
     lowLabel: '48 • Thoải mái',
-    highLabel: '67 • Hơi sung',
+    highLabel: '67.99 • Hơi sung',
     badgeClass: 'from-emerald-400 to-teal-400 text-black',
     rowBorder: 'border-emerald-400/30 bg-emerald-500/[0.04]',
     spectrumBg: 'from-teal-400/35 via-emerald-400/55 to-lime-400/70',
@@ -154,9 +154,9 @@ const INTENSITY_TIERS: IntensityTierConfig[] = [
     label: 'C',
     title: 'Nhẹ Nhàng',
     min: 28,
-    max: 47,
+    max: 47.99,
     lowLabel: '28 • Êm dịu',
-    highLabel: '47 • Nhịp nhẹ',
+    highLabel: '47.99 • Nhịp nhẹ',
     badgeClass: 'from-cyan-400 to-sky-500 text-black',
     rowBorder: 'border-cyan-400/25 bg-cyan-500/[0.04]',
     spectrumBg: 'from-sky-500/35 via-cyan-400/55 to-teal-400/65',
@@ -167,9 +167,9 @@ const INTENSITY_TIERS: IntensityTierConfig[] = [
     label: 'D',
     title: 'Siêu Chill / Trầm',
     min: 0,
-    max: 27,
+    max: 27.99,
     lowLabel: '0 • Tĩnh lặng',
-    highLabel: '27 • Chill nhẹ',
+    highLabel: '27.99 • Chill nhẹ',
     badgeClass: 'from-indigo-400 to-violet-500 text-white',
     rowBorder: 'border-indigo-400/25 bg-indigo-500/[0.04]',
     spectrumBg: 'from-slate-500/35 via-indigo-500/55 to-violet-500/65',
@@ -187,11 +187,11 @@ function energyToIntensityTier(energy: number): TrackTier {
 
 function tierMidEnergy(tier: TrackTier): number {
   const cfg = INTENSITY_TIERS.find((c) => c.tier === tier);
-  return cfg ? Math.round((cfg.min + cfg.max) / 2) : 55;
+  return cfg ? Math.round(((cfg.min + cfg.max) / 2) * 100) / 100 : 55;
 }
 
 function clampEnergy(v: number): number {
-  return Math.max(0, Math.min(100, Math.round(v)));
+  return Math.max(0, Math.min(100, Math.round(v * 100) / 100));
 }
 
 export function TierListView({
@@ -476,7 +476,7 @@ export function TierListView({
     if (typeof clientX === 'number' && barEl) {
       const rect = barEl.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      const targetEnergy = Math.round(cfg.min + ratio * (cfg.max - cfg.min));
+      const targetEnergy = clampEnergy(cfg.min + ratio * (cfg.max - cfg.min));
       setTrackEnergy(found.track, targetEnergy);
     } else {
       setTrackEnergy(found.track, tierMidEnergy(cfg.tier));
@@ -936,23 +936,24 @@ export function TierListView({
                     type="range"
                     min={0}
                     max={100}
+                    step={0.1}
                     value={pItem.effectiveEnergy}
                     onChange={(e) => setTrackEnergy(pItem.track, Number(e.target.value))}
                     className="w-24 accent-[var(--accent-primary)] cursor-pointer"
                   />
                   <button
                     type="button"
-                    onClick={() => setTrackEnergy(pItem.track, pItem.effectiveEnergy - 5)}
+                    onClick={() => setTrackEnergy(pItem.track, pItem.effectiveEnergy - 2.5)}
                     className="px-2 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 text-[10px] font-bold cursor-pointer"
                   >
-                    -5 Nhẹ
+                    -2.5 Nhẹ
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTrackEnergy(pItem.track, pItem.effectiveEnergy + 5)}
+                    onClick={() => setTrackEnergy(pItem.track, pItem.effectiveEnergy + 2.5)}
                     className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[10px] font-bold cursor-pointer"
                   >
-                    +5 Mạnh
+                    +2.5 Mạnh
                   </button>
                   {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((t) => (
                     <button
@@ -1012,17 +1013,17 @@ export function TierListView({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setTrackEnergy(selectedItem.track, selectedItem.effectiveEnergy - 3)}
+                  onClick={() => setTrackEnergy(selectedItem.track, selectedItem.effectiveEnergy - 1.5)}
                   className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 text-[11px] font-bold cursor-pointer"
                 >
-                  -3 Nhẹ hơn
+                  -1.5 Nhẹ hơn
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTrackEnergy(selectedItem.track, selectedItem.effectiveEnergy + 3)}
+                  onClick={() => setTrackEnergy(selectedItem.track, selectedItem.effectiveEnergy + 1.5)}
                   className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[11px] font-bold cursor-pointer"
                 >
-                  +3 Mạnh hơn
+                  +1.5 Mạnh hơn
                 </button>
                 {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((t) => (
                   <button
@@ -1126,11 +1127,11 @@ export function TierListView({
                         onClick={() => {
                           let targetE = activeTarget.effectiveEnergy;
                           if (lowRef && highRef) {
-                            targetE = Math.round((lowRef.effectiveEnergy + highRef.effectiveEnergy) / 2);
+                            targetE = clampEnergy((lowRef.effectiveEnergy + highRef.effectiveEnergy) / 2);
                           } else if (lowRef) {
-                            targetE = Math.min(100, lowRef.effectiveEnergy + 6);
+                            targetE = clampEnergy(lowRef.effectiveEnergy + 4);
                           } else if (highRef) {
-                            targetE = Math.max(0, highRef.effectiveEnergy - 6);
+                            targetE = clampEnergy(highRef.effectiveEnergy - 4);
                           }
                           setTrackEnergy(activeTarget.track, targetE);
                           setSelectedUri(activeTarget.track.uri);
@@ -1138,10 +1139,10 @@ export function TierListView({
                         className="flex-1 py-1.5 px-3 rounded-xl bg-amber-400 text-black font-black text-[11px] hover:brightness-110 cursor-pointer"
                       >
                         {lowRef && highRef
-                          ? `Đặt giữa ${lowRef.effectiveEnergy}–${highRef.effectiveEnergy}`
+                          ? `Đặt giữa ${lowRef.effectiveEnergy}–${highRef.effectiveEnergy} (${clampEnergy((lowRef.effectiveEnergy + highRef.effectiveEnergy) / 2)})`
                           : lowRef
-                            ? `Đặt mạnh hơn (${Math.min(100, lowRef.effectiveEnergy + 6)})`
-                            : `Đặt nhẹ hơn (${Math.max(0, (highRef?.effectiveEnergy ?? 50) - 6)})`}
+                            ? `Đặt mạnh hơn (${clampEnergy(lowRef.effectiveEnergy + 4)})`
+                            : `Đặt nhẹ hơn (${clampEnergy((highRef?.effectiveEnergy ?? 50) - 4)})`}
                       </button>
                     ) : (
                       <div className="flex-1 flex items-center gap-1.5 bg-white/[0.04] rounded-xl px-2.5 py-1.5 border border-white/10">
@@ -1252,7 +1253,7 @@ export function TierListView({
                             0,
                             Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
                           );
-                          setTrackEnergy(active.track, Math.round(cfg.min + ratio * span));
+                          setTrackEnergy(active.track, clampEnergy(cfg.min + ratio * span));
                         }}
                         onPointerUp={() => {
                           draggingSpectrumRef.current = null;
@@ -1267,7 +1268,7 @@ export function TierListView({
                             0,
                             Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
                           );
-                          setTrackEnergy(selectedItem.track, Math.round(cfg.min + ratio * span));
+                          setTrackEnergy(selectedItem.track, clampEnergy(cfg.min + ratio * span));
                         }}
                         onDragOver={(e) => {
                           e.preventDefault();
@@ -1390,10 +1391,10 @@ export function TierListView({
                                   type="button"
                                   onClick={(ev) => {
                                     ev.stopPropagation();
-                                    setTrackEnergy(item.track, item.effectiveEnergy - 2);
+                                    setTrackEnergy(item.track, item.effectiveEnergy - 0.5);
                                   }}
                                   className="p-0.5 rounded bg-white/10 hover:bg-cyan-500/30 text-zinc-300 cursor-pointer"
-                                  title="Dịch trái trên Spectrum (-2)"
+                                  title="Dịch trái trên Spectrum (-0.5)"
                                 >
                                   <Minus className="w-2.5 h-2.5" />
                                 </button>
@@ -1401,10 +1402,10 @@ export function TierListView({
                                   type="button"
                                   onClick={(ev) => {
                                     ev.stopPropagation();
-                                    setTrackEnergy(item.track, item.effectiveEnergy + 2);
+                                    setTrackEnergy(item.track, item.effectiveEnergy + 0.5);
                                   }}
                                   className="p-0.5 rounded bg-white/10 hover:bg-rose-500/30 text-zinc-300 cursor-pointer"
-                                  title="Dịch phải trên Spectrum (+2)"
+                                  title="Dịch phải trên Spectrum (+0.5)"
                                 >
                                   <Plus className="w-2.5 h-2.5" />
                                 </button>
@@ -1981,6 +1982,7 @@ export function TierListView({
                       type="range"
                       min={0}
                       max={100}
+                      step={0.1}
                       value={selectedItem.effectiveEnergy}
                       onChange={(e) => setTrackEnergy(selectedItem.track, Number(e.target.value))}
                       className="w-28 accent-cyan-400 cursor-pointer"
@@ -2167,9 +2169,9 @@ export function TierListView({
             setSurveyIntensityStep(Math.min(maxISteps, nextStep));
             setSurveyIntensityBounds([nextLo, nextHi]);
 
-            // Place target precisely at midpoint of remaining [nextLo, nextHi] bounds if bracketed!
+            // Place target precisely at float midpoint of remaining [nextLo, nextHi] bounds if bracketed!
             if (nextLo > 0 && nextHi < intensityAnchors.length - 1 && nextLo <= nextHi) {
-              const midBracket = Math.round(
+              const midBracket = clampEnergy(
                 (intensityAnchors[Math.max(0, nextLo - 1)].effectiveEnergy +
                   intensityAnchors[Math.min(intensityAnchors.length - 1, nextHi + 1)].effectiveEnergy) /
                   2

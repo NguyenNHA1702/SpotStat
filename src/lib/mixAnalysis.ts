@@ -305,7 +305,7 @@ export function estimateTrackMood(
       userMeta.manualMood === 'peak' ? 84 : userMeta.manualMood === 'chill' ? 28 : 54;
     const manualScore =
       typeof userMeta.manualEnergy === 'number'
-        ? Math.max(8, Math.min(98, Math.round(userMeta.manualEnergy)))
+        ? Math.max(0, Math.min(100, Math.round(userMeta.manualEnergy * 100) / 100))
         : defaultForBucket;
     const bucket: MoodBucket =
       userMeta.manualMood ??
@@ -488,7 +488,7 @@ export function estimateTrackMood(
     energy += ((track.popularity - 50) / 50) * 3;
   }
 
-  energy = Math.max(8, Math.min(98, Math.round(energy)));
+  energy = Math.max(0, Math.min(100, Math.round(energy * 10) / 10));
 
   let bucket: MoodBucket = 'mid';
   let label = 'Nhịp tươi';

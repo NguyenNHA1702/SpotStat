@@ -4257,6 +4257,7 @@ export function App() {
                                       type="range"
                                       min={0}
                                       max={100}
+                                      step={0.1}
                                       value={nowMood.energy}
                                       onChange={(e) => {
                                         const v = Number(e.target.value);
@@ -4267,7 +4268,7 @@ export function App() {
                                       }}
                                       className="flex-1 accent-[var(--accent-primary)] cursor-pointer"
                                     />
-                                    <span className="text-[10px] font-mono font-bold text-amber-300 w-6 text-right">
+                                    <span className="text-[10px] font-mono font-bold text-amber-300 w-10 text-right">
                                       {nowMood.energy}
                                     </span>
                                   </div>
