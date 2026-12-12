@@ -675,7 +675,7 @@ const ELECTRON_GENRE_ALIAS: Record<string, string> = {
   'drum & bass': 'drum and bass',
   lofi: 'lo-fi',
   'pop latino': 'latin',
-  dance: 'edm',
+  dance: 'dance-pop',
   'video game': 'game ost',
 };
 
@@ -931,14 +931,68 @@ ipcMain.handle(
         try {
           const q = `${cleanTrackTitle} ${artistName}`.trim();
           const res = await fetch(
-            `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=2`,
+            `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=10`,
             { signal: AbortSignal.timeout(4500) }
           );
-          if (!res.ok) return [];
+          if (!res.ok) return [] as string[];
           const json = (await res.json()) as {
-            results?: Array<{ primaryGenreName?: string; trackName?: string }>;
+            results?: Array<{
+              artistName?: string;
+              trackName?: string;
+              collectionName?: string;
+              primaryGenreName?: string;
+            }>;
           };
-          return (json.results ?? []).map((r) => r.primaryGenreName).filter(Boolean) as string[];
+          const normTitle = cleanTrackTitle
+            .toLowerCase()
+            .replace(/\([^)]*\)|\[[^\]]*\]/g, '')
+            .replace(/[^a-z0-9\u00c0-\uffff\s]/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const primaryLower = artistName.toLowerCase();
+          const userArtistLowerSet = artistNames.map((a) => a.toLowerCase());
+          const userIsRemix = /\b(remix|vip|club mix|bootleg|flip|sped up|nightcore)\b/i.test(
+            trackName
+          );
+
+          const matched = (json.results ?? []).filter((r) => {
+            if (!r.primaryGenreName || !r.artistName || !r.trackName) return false;
+            const rArt = r.artistName.toLowerCase();
+            const rTitle = r.trackName
+              .toLowerCase()
+              .replace(/\([^)]*\)|\[[^\]]*\]/g, '')
+              .replace(/[^a-z0-9\u00c0-\uffff\s]/gi, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            // Title must match target track (prevent "Let You Go" from matching "Umbrella")
+            const titleOk =
+              Boolean(normTitle) &&
+              (rTitle === normTitle || rTitle.includes(normTitle) || normTitle.includes(rTitle));
+            if (!titleOk) return false;
+            // Artist must be led by one of our track's artists (reject DJ remixes "DJ X - Song (feat. Y)")
+            const artistOk = userArtistLowerSet.some(
+              (a) => rArt === a || rArt.startsWith(`${a} `) || rArt.startsWith(`${a},`) || rArt.startsWith(`${a} &`)
+            );
+            if (!artistOk) return false;
+            // Skip remixes when original song isn't a remix
+            if (
+              !userIsRemix &&
+              /\b(remix|club mix|vip mix|bootleg|remixed|nightcore|sped up)\b/i.test(
+                `${r.trackName} ${r.collectionName ?? ''}`
+              )
+            ) {
+              return false;
+            }
+            return true;
+          });
+
+          // Prefer exact primary-artist matches over collab hits
+          const sorted = matched.sort((a, b) => {
+            const aExact = (a.artistName ?? '').toLowerCase() === primaryLower ? 1 : 0;
+            const bExact = (b.artistName ?? '').toLowerCase() === primaryLower ? 1 : 0;
+            return bExact - aExact;
+          });
+          return sorted.slice(0, 2).map((r) => r.primaryGenreName!) as string[];
         } catch {
           return [] as string[];
         }
@@ -947,18 +1001,37 @@ ipcMain.handle(
         try {
           const q = `${cleanTrackTitle} ${artistName}`.trim();
           const res = await fetch(
-            `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&country=vn&entity=song&limit=1`,
+            `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&country=vn&entity=song&limit=5`,
             { signal: AbortSignal.timeout(4000) }
           );
           if (!res.ok) return null;
           const json = (await res.json()) as {
-            results?: Array<{ primaryGenreName?: string; artistName?: string; trackName?: string }>;
+            results?: Array<{
+              primaryGenreName?: string;
+              artistName?: string;
+              trackName?: string;
+              collectionName?: string;
+            }>;
           };
-          const hit = json.results?.[0];
-          if (hit?.artistName && artistName && hit.artistName.toLowerCase().includes(artistName.toLowerCase())) {
-            return hit;
-          }
-          return null;
+          const normTitle = cleanTrackTitle.toLowerCase().replace(/\([^)]*\)/g, '').trim();
+          const primaryLower = artistName.toLowerCase();
+          const userIsRemix = /\b(remix|vip|club mix|bootleg)\b/i.test(trackName);
+          const hit = (json.results ?? []).find((r) => {
+            if (!r.artistName || !r.trackName || !r.primaryGenreName) return false;
+            const rArt = r.artistName.toLowerCase();
+            const rTitle = r.trackName.toLowerCase().replace(/\([^)]*\)/g, '').trim();
+            const artistOk =
+              primaryLower && (rArt === primaryLower || rArt.startsWith(`${primaryLower} `));
+            const titleOk =
+              normTitle && (rTitle.includes(normTitle) || normTitle.includes(rTitle));
+            const remixOk =
+              userIsRemix ||
+              !/\b(remix|club mix|bootleg|remixed)\b/i.test(
+                `${r.trackName} ${r.collectionName ?? ''}`
+              );
+            return Boolean(artistOk && titleOk && remixOk);
+          });
+          return hit ?? null;
         } catch {
           return null;
         }

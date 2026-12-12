@@ -93,6 +93,17 @@ export const CANONICAL_GENRES: CanonicalGenreDef[] = [
   { id: 'city pop', label: 'City Pop', parent: 'j-pop', aliases: ['japanese city pop'], typicalEnergy: 52 },
   { id: 'dream pop', label: 'Dream Pop', parent: 'indie pop', aliases: ['ethereal pop'], typicalEnergy: 38 },
   {
+    id: 'dance-pop',
+    label: 'Dance-Pop',
+    parent: 'pop',
+    aliases: ['dance', 'electropop'],
+    typicalEnergy: 64,
+    defaultWeights: [
+      { target: 'pop', pct: 60 },
+      { target: 'electronic', pct: 40 },
+    ],
+  },
+  {
     id: 'hyperpop',
     label: 'Hyperpop',
     parent: 'electronic',
@@ -170,7 +181,7 @@ export const CANONICAL_GENRES: CanonicalGenreDef[] = [
   { id: 'nu metal', label: 'Nu Metal', parent: 'metal', aliases: ['rap metal', 'alt metal', 'alternative metal'], typicalEnergy: 86 },
 
   // Electronic & EDM branches
-  { id: 'edm', label: 'EDM / Festival', parent: 'electronic', aliases: ['dance', 'club', 'big room'], typicalEnergy: 82 },
+  { id: 'edm', label: 'EDM / Festival', parent: 'electronic', aliases: ['club', 'big room', 'festival edm'], typicalEnergy: 82 },
   { id: 'house', label: 'House', parent: 'edm', aliases: ['deep house', 'progressive house', 'future house', 'tech house'], typicalEnergy: 74 },
   { id: 'techno', label: 'Techno', parent: 'electronic', aliases: ['hard techno', 'melodic techno'], typicalEnergy: 84 },
   { id: 'trance', label: 'Trance', parent: 'electronic', aliases: ['uplifting trance', 'psytrance'], typicalEnergy: 80 },
@@ -531,6 +542,29 @@ export function suggestTrackGenresFromMetadata(
     } else if (bpm > 0 && bpm <= 92 && eVal <= 44) {
       add('lo-fi', 54, moodSrc);
       add('ballad', 52, moodSrc);
+    }
+  }
+
+  // Real-audio calm/ballad nuance when track has slow measured tempo/energy alongside melodic genres
+  const hasMelodicContext =
+    hasExact('pop') ||
+    hasExact('synthpop') ||
+    hasExact('indie') ||
+    hasExact('indie pop') ||
+    hasExact('r&b/soul') ||
+    hasExact('acoustic') ||
+    suggestions.has('synthpop') ||
+    suggestions.has('pop') ||
+    suggestions.has('electronic');
+  if (bpm > 0 && bpm <= 98 && eVal <= 50 && hasMelodicContext) {
+    add('ballad', 74, `Nhịp chậm ${bpm} BPM • sắc thái trầm`);
+    if (hasExact('synthpop') || suggestions.has('synthpop') || hasExact('indie')) {
+      add('dream pop', 66, `Synthpop/Indie nhịp chậm (${bpm} BPM)`);
+    }
+    // Suppress false 'edm' / 'dance-pop' noise on genuinely slow ballads unless explicitly remixed
+    if (!/(remix|club mix|vip mix|edm|big room)/i.test(title)) {
+      suggestions.delete('edm');
+      if (bpm <= 92 && eVal <= 45) suggestions.delete('dance-pop');
     }
   }
 
