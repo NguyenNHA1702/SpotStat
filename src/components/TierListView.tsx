@@ -242,6 +242,13 @@ export function TierListView({
     loadGenreParentMap()
   );
   const [genreWeightMap, setGenreWeightMap] = useState(() => loadGenreWeights());
+  const [liveMetadataByUri, setLiveMetadataByUri] = useState<
+    Record<
+      string,
+      { signals: Array<{ genre: string; reason: string; weight: number }>; country: string | null }
+    >
+  >({});
+  const [loadingLiveMetaUri, setLoadingLiveMetaUri] = useState<string | null>(null);
   const surveySeenTargetsRef = useRef<Set<string>>(new Set());
 
   // Drag-and-drop state
@@ -343,6 +350,44 @@ export function TierListView({
     if (!surveyRefQualityUri || !trackByUri.has(surveyRefQualityUri)) setSurveyRefQualityUri(q.track.uri);
     if (!surveyRefIntensityUri || !trackByUri.has(surveyRefIntensityUri)) setSurveyRefIntensityUri(i.track.uri);
   }, [enrichedPool, trackByUri, surveyTargetUri, surveyRefQualityUri, surveyRefIntensityUri, playingTrack?.uri]);
+
+  // Auto-inspect MusicBrainz country/tags + iTunes Song metadata for the active Song Survey target
+  const activeSurveyTarget =
+    subTab === 'survey'
+      ? (surveyTargetUri ? trackByUri.get(surveyTargetUri) : undefined) ?? enrichedPool[0]
+      : undefined;
+
+  const inspectActiveSurveyOnline = (tr: SpotifyTrackItem, force = false) => {
+    const inspectFn = window.spotifyBridge?.inspectTrackGenres;
+    if (!inspectFn || !tr?.uri) return;
+    if (!force && liveMetadataByUri[tr.uri]) return;
+    let cancelled = false;
+    setLoadingLiveMetaUri(tr.uri);
+    inspectFn({
+      trackName: tr.name,
+      artistName: tr.artists?.[0]?.name ?? '',
+    })
+      .then((res) => {
+        if (!cancelled && res) {
+          setLiveMetadataByUri((prev) => ({ ...prev, [tr.uri]: res }));
+        }
+      })
+      .catch(() => {
+        // Ignore network errors cleanly
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingLiveMetaUri((cur) => (cur === tr.uri ? null : cur));
+      });
+    return () => {
+      cancelled = true;
+    };
+  };
+
+  useEffect(() => {
+    if (subTab !== 'survey' || !activeSurveyTarget?.track?.uri) return;
+    return inspectActiveSurveyOnline(activeSurveyTarget.track, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subTab, activeSurveyTarget?.track?.uri]);
 
   // Quality Tier Maps (S..D by personal preference meta.tier)
   const qualityTierMap = useMemo(() => {
@@ -2754,6 +2799,32 @@ export function TierListView({
                   .map(([g]) => g)
                   .filter((g) => !curGenres.includes(g));
 
+                // Collect sibling tracks & collaborations by the same artist from library/history (catches V-Pop even on ASCII track titles like "W/N - id 072019")
+                const primaryLower = (primary?.name ?? '').trim().toLowerCase();
+                const siblingPieces: string[] = [];
+                if (primaryLower) {
+                  for (const x of enrichedPool) {
+                    if (
+                      x.track.uri !== target.track.uri &&
+                      (x.track.artists ?? []).some((a) => a.name.trim().toLowerCase() === primaryLower)
+                    ) {
+                      siblingPieces.push(
+                        x.track.name,
+                        x.track.album?.name ?? '',
+                        ...(x.track.artists ?? []).map((a) => a.name)
+                      );
+                      if (siblingPieces.length >= 60) break;
+                    }
+                  }
+                  for (const st of historyStats?.topTracks ?? []) {
+                    if (siblingPieces.length >= 90) break;
+                    if (st.artist.toLowerCase().includes(primaryLower)) {
+                      siblingPieces.push(st.name, st.artist, st.album ?? '');
+                    }
+                  }
+                }
+                const liveInfo = liveMetadataByUri[target.track.uri];
+
                 const metadataSuggestions = suggestTrackGenresFromMetadata(
                   target.track,
                   artistGenresMap,
@@ -2762,6 +2833,8 @@ export function TierListView({
                     energy: target.effectiveEnergy,
                     existingSystemGenres: existingSystemSet,
                     parentOverrides: genreParentMap,
+                    artistTracksText: siblingPieces.join(' '),
+                    onlineSignals: liveInfo?.signals,
                   }
                 );
                 const metaRecMap = new Map(metadataSuggestions.map((s) => [s.genre, s]));
@@ -2900,12 +2973,39 @@ export function TierListView({
                     </div>
 
                     {/* Metadata-Inferred Suggestions (highlighted New-to-System tags) */}
-                    {metadataSuggestions.length > 0 && (
-                      <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/25 space-y-1.5">
-                        <div className="text-[10px] font-bold text-emerald-300 flex items-center gap-1">
-                          <Sparkles className="w-3 h-3" />
-                          Đề xuất từ Metadata bài hát (bấm để thêm — nhãn MỚI sẽ mở Cấu hình nhánh nhanh):
+                    <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/25 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                        <div className="font-bold text-emerald-300 flex items-center gap-1 flex-wrap">
+                          <Sparkles className="w-3 h-3 shrink-0" />
+                          <span>Đề xuất từ Metadata</span>
+                          <span className="text-zinc-400 font-normal">
+                            (Spotify/Tag hiện tại •{' '}
+                            {siblingPieces.length > 0 ? 'bài cùng nghệ sĩ • ' : ''}
+                            {liveInfo?.country
+                              ? `MusicBrainz [${liveInfo.country}] + iTunes`
+                              : loadingLiveMetaUri === target.track.uri
+                                ? 'đang quét MusicBrainz/iTunes...'
+                                : 'iTunes/MusicBrainz'}
+                            )
+                          </span>
                         </div>
+                        {window.spotifyBridge?.inspectTrackGenres && (
+                          <button
+                            type="button"
+                            onClick={() => inspectActiveSurveyOnline(target.track, true)}
+                            disabled={loadingLiveMetaUri === target.track.uri}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-emerald-200 font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            {loadingLiveMetaUri === target.track.uri ? 'Đang quét...' : 'Quét Online'}
+                          </button>
+                        )}
+                      </div>
+                      {metadataSuggestions.length === 0 ? (
+                        <div className="text-[10px] text-zinc-400 italic">
+                          Chưa có gợi ý mới ngoài các thẻ đã gắn cho nghệ sĩ này.
+                        </div>
+                      ) : (
                         <div className="flex flex-wrap gap-1.5">
                           {metadataSuggestions.slice(0, 10).map((s) => (
                             <button
@@ -2931,8 +3031,8 @@ export function TierListView({
                             </button>
                           ))}
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
 
                     {/* Inline Quick Branch Config for Newly Added or Selected Genre (supports 1 OR 2 fused parents!) */}
                     {quickConfigGenre && (() => {

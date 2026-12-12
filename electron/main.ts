@@ -684,7 +684,9 @@ function normalizeFetchedGenre(raw: string): string {
   return ELECTRON_GENRE_ALIAS[clean] ?? clean;
 }
 
-async function lookupMusicBrainzArtistGenres(artistName: string): Promise<string[]> {
+async function lookupMusicBrainzArtistInfo(
+  artistName: string
+): Promise<{ tags: string[]; country: string | null }> {
   try {
     const url = `https://musicbrainz.org/ws/2/artist/?query=artist:%22${encodeURIComponent(
       artistName
@@ -696,20 +698,36 @@ async function lookupMusicBrainzArtistGenres(artistName: string): Promise<string
       },
       signal: AbortSignal.timeout(4500),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { tags: [], country: null };
     const json = (await res.json()) as {
-      artists?: Array<{ name?: string; tags?: Array<{ name?: string; count?: number }> }>;
+      artists?: Array<{
+        name?: string;
+        country?: string;
+        area?: { name?: string };
+        tags?: Array<{ name?: string; count?: number }>;
+      }>;
     };
     const hit = json.artists?.[0];
-    if (!hit?.tags?.length) return [];
-    return hit.tags
+    if (!hit) return { tags: [], country: null };
+    const country = hit.country?.toUpperCase() || hit.area?.name || null;
+    const tags = (hit.tags ?? [])
       .filter((t) => t.name && (t.count ?? 0) >= 1)
       .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
-      .slice(0, 3)
+      .slice(0, 4)
       .map((t) => normalizeFetchedGenre(t.name!))
-      .filter((g) => g.length > 1 && g.length < 36 && !['seen live', 'favorites', 'favourite'].includes(g));
+      .filter(
+        (g) => g.length > 1 && g.length < 36 && !['seen live', 'favorites', 'favourite'].includes(g)
+      );
+    if (country === 'VN' || country?.toLowerCase() === 'vietnam') {
+      if (!tags.includes('v-pop')) tags.unshift('v-pop');
+    } else if (country === 'JP' || country?.toLowerCase() === 'japan') {
+      if (!tags.includes('j-pop') && !tags.includes('j-rock')) tags.push('j-pop');
+    } else if (country === 'KR' || country?.toLowerCase() === 'south korea') {
+      if (!tags.includes('k-pop')) tags.unshift('k-pop');
+    }
+    return { tags: Array.from(new Set(tags)), country };
   } catch {
-    return [];
+    return { tags: [], country: null };
   }
 }
 
@@ -734,13 +752,81 @@ async function lookupItunesArtistGenre(artistName: string): Promise<string[]> {
     // Fall through to MusicBrainz enrichment
   }
 
-  // Enrich with granular community tags from MusicBrainz if missing or too coarse ('pop'/'alternative')
+  // Enrich with granular community tags + country from MusicBrainz if missing or too coarse
   if (genres.size === 0 || genres.has('pop') || genres.has('alternative') || genres.has('rock')) {
-    const mb = await lookupMusicBrainzArtistGenres(artistName);
-    for (const g of mb) genres.add(g);
+    const mb = await lookupMusicBrainzArtistInfo(artistName);
+    for (const g of mb.tags) genres.add(g);
   }
   return Array.from(genres).slice(0, 4);
 }
+
+ipcMain.handle(
+  'genres:inspect-track',
+  async (_event, params: { trackName: string; artistName: string }) => {
+    const trackName = (params?.trackName ?? '').trim();
+    const artistName = (params?.artistName ?? '').trim();
+    const out: Array<{ genre: string; reason: string; weight: number }> = [];
+    const seen = new Set<string>();
+    const push = (raw: string, reason: string, weight: number) => {
+      const g = normalizeFetchedGenre(raw);
+      if (!g || g === 'music' || seen.has(g)) return;
+      seen.add(g);
+      out.push({ genre: g, reason, weight });
+    };
+
+    const [mb, itunesSong, itunesVn] = await Promise.all([
+      artistName ? lookupMusicBrainzArtistInfo(artistName) : Promise.resolve({ tags: [], country: null }),
+      (async () => {
+        try {
+          const q = `${trackName} ${artistName}`.trim();
+          const res = await fetch(
+            `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=2`,
+            { signal: AbortSignal.timeout(4500) }
+          );
+          if (!res.ok) return [];
+          const json = (await res.json()) as {
+            results?: Array<{ primaryGenreName?: string; trackName?: string }>;
+          };
+          return (json.results ?? []).map((r) => r.primaryGenreName).filter(Boolean) as string[];
+        } catch {
+          return [] as string[];
+        }
+      })(),
+      (async () => {
+        try {
+          const q = `${trackName} ${artistName}`.trim();
+          const res = await fetch(
+            `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&country=vn&entity=song&limit=1`,
+            { signal: AbortSignal.timeout(4000) }
+          );
+          if (!res.ok) return null;
+          const json = (await res.json()) as {
+            results?: Array<{ primaryGenreName?: string; artistName?: string; trackName?: string }>;
+          };
+          return json.results?.[0] ?? null;
+        } catch {
+          return null;
+        }
+      })(),
+    ]);
+
+    for (const t of mb.tags) {
+      push(
+        t,
+        mb.country ? `MusicBrainz (${mb.country})` : 'MusicBrainz tags',
+        mb.country === 'VN' && t === 'v-pop' ? 96 : 90
+      );
+    }
+    for (const g of itunesSong) {
+      push(g, 'iTunes Song metadata', 86);
+    }
+    if (itunesVn?.primaryGenreName) {
+      push(itunesVn.primaryGenreName, 'iTunes VN Store', 84);
+    }
+
+    return { signals: out, country: mb.country };
+  }
+);
 
 ipcMain.handle('genres:enrich-artists', async (_event, artistNames: string[] = []) => {
   const cache = readJsonFile<Record<string, string[]>>('artist-genres.json', {});

@@ -343,6 +343,8 @@ export function suggestTrackGenresFromMetadata(
     energy?: number;
     existingSystemGenres?: Set<string>;
     parentOverrides?: Record<string, GenreParentValue>;
+    artistTracksText?: string; // Concatenated titles/albums/co-artists from other songs by the same artist
+    onlineSignals?: Array<{ genre: string; reason: string; weight: number }>;
   } = {}
 ): GenreSuggestion[] {
   const existingSystem = options.existingSystemGenres ?? new Set<string>();
@@ -364,6 +366,8 @@ export function suggestTrackGenresFromMetadata(
   const album = (track.album?.name ?? '').toLowerCase();
   const artistsText = (track.artists ?? []).map((a) => a.name).join(' ').toLowerCase();
   const fullText = `${title} ${album} ${artistsText}`;
+  const siblingText = (options.artistTracksText ?? '').toLowerCase();
+  const combinedArtistText = `${fullText} ${siblingText}`;
 
   const curArtistGenres = new Set<string>();
   for (const a of track.artists ?? []) {
@@ -379,6 +383,11 @@ export function suggestTrackGenresFromMetadata(
         add(norm, 95, `Chuẩn hóa từ "${r}"`);
       }
     }
+  }
+
+  // 0) Live Online Signals (MusicBrainz country/tags + iTunes Song metadata)
+  for (const sig of options.onlineSignals ?? []) {
+    add(sig.genre, sig.weight, sig.reason);
   }
 
   // 1) Title / Album / Artist Metadata Cues
@@ -423,59 +432,79 @@ export function suggestTrackGenresFromMetadata(
     add('metalcore', 85, 'Từ khóa Metal');
   }
 
-  // 2) Script / Language heuristics from Track/Artist names
-  if (JAPANESE_CHAR_RE.test(fullText)) {
+  // 2) Script / Language heuristics from Track/Artist names AND sibling tracks by the same artist
+  if (JAPANESE_CHAR_RE.test(fullText) || JAPANESE_CHAR_RE.test(siblingText)) {
+    const srcReason = JAPANESE_CHAR_RE.test(fullText)
+      ? 'Nhận diện tiếng Nhật'
+      : 'Cùng nghệ sĩ có bài tiếng Nhật';
     if ((options.bpm ?? 0) >= 150 || (options.energy ?? 50) >= 75) {
-      add('j-rock', 78, 'Tiếng Nhật + năng lượng cao');
+      add('j-rock', 78, `${srcReason} + năng lượng cao`);
     }
-    add('j-pop', 76, 'Nhận diện tiếng Nhật');
+    add('j-pop', 78, srcReason);
     add('anime', 62, 'Vùng nhạc Nhật');
   }
-  if (HANGUL_CHAR_RE.test(fullText)) {
-    add('k-pop', 82, 'Nhận diện tiếng Hàn');
+  if (HANGUL_CHAR_RE.test(fullText) || HANGUL_CHAR_RE.test(siblingText)) {
+    const srcReason = HANGUL_CHAR_RE.test(fullText)
+      ? 'Nhận diện tiếng Hàn'
+      : 'Cùng nghệ sĩ có bài tiếng Hàn';
+    add('k-pop', 82, srcReason);
   }
-  if (VIETNAMESE_CHAR_RE.test(fullText)) {
-    if ((options.energy ?? 55) <= 46) {
-      add('vietnamese indie', 78, 'Tiếng Việt + nhịp êm');
+  if (VIETNAMESE_CHAR_RE.test(fullText) || VIETNAMESE_CHAR_RE.test(siblingText)) {
+    const srcReason = VIETNAMESE_CHAR_RE.test(fullText)
+      ? 'Nhận diện tiếng Việt'
+      : 'Cùng nghệ sĩ có bài/collab tiếng Việt';
+    if ((options.energy ?? 55) <= 50) {
+      add('vietnamese indie', 82, `${srcReason} + nhịp êm`);
+      add('ballad', 68, `${srcReason} + ballad/lắng`);
     }
-    add('v-pop', 76, 'Nhận diện tiếng Việt');
+    add('v-pop', 84, srcReason);
   }
 
-  // 3) Co-occurrence / Semantic neighbor inference from current artist genres
-  const hasCur = (kw: string) => Array.from(curArtistGenres).some((g) => g.includes(kw));
-  if (hasCur('pop') && !hasCur('indie pop') && (options.energy ?? 55) < 55) {
+  // 3) Exact/Word-boundary Co-occurrence (avoid 'indie pop' falsely triggering 'indie rock'!)
+  const hasExact = (tag: string) => curArtistGenres.has(tag);
+  const hasWord = (kw: string) =>
+    Array.from(curArtistGenres).some((g) => g.split(/[\s/-]+/).includes(kw));
+  const eVal = options.energy ?? 55;
+
+  if (hasExact('pop') && !hasExact('indie pop') && eVal < 56) {
     add('indie pop', 70, 'Gợi ý nhánh Pop nhẹ');
   }
-  if (hasCur('pop') && (options.energy ?? 55) >= 65) {
+  if ((hasExact('pop') || hasExact('indie pop')) && eVal <= 52) {
+    add('lo-fi', 66, 'Pop nhẹ / chiều sâu lo-fi');
+    add('ballad', 64, 'Nhịp êm dịu');
+    add('dream pop', 60, 'Nhánh Pop mơ màng');
+  }
+  if (hasExact('pop') && eVal >= 65) {
     add('synthpop', 70, 'Gợi ý nhánh Pop điện tử');
   }
-  if (hasCur('j-pop')) {
+  if (hasExact('j-pop')) {
     add('city pop', 60, 'Cùng họ J-Pop');
     add('j-rock', 64, 'Cùng họ nhạc Nhật');
     add('anime', 66, 'Gắn kết Anisong');
   }
-  if (hasCur('rock')) {
+  if (hasWord('rock') || hasWord('metal')) {
     add('alternative rock', 72, 'Nhánh chuẩn của Rock');
-    add('hard rock', (options.energy ?? 60) >= 76 ? 80 : 60, 'Nhánh Rock mạnh');
+    add('hard rock', eVal >= 76 ? 80 : 60, 'Nhánh Rock mạnh');
     add('indie rock', 68, 'Nhánh Indie Rock');
-    add('j-rock', JAPANESE_CHAR_RE.test(fullText) ? 84 : 52, 'Nhánh J-Rock');
+    add('j-rock', JAPANESE_CHAR_RE.test(combinedArtistText) ? 84 : 52, 'Nhánh J-Rock');
   }
-  if (hasCur('electronic') || hasCur('edm')) {
+  if (hasExact('electronic') || hasExact('edm')) {
     add('house', 64, 'Nhánh EDM / Electronic');
     add('future bass', 66, 'Nhánh Electronic hiện đại');
     add('drum and bass', (options.bpm ?? 0) >= 160 ? 84 : 58, 'Nhịp nhanh Electronic');
-    add('hyperpop', (options.energy ?? 50) >= 82 ? 75 : 54, 'Nhánh năng lượng cao');
+    add('hyperpop', eVal >= 82 ? 75 : 54, 'Nhánh năng lượng cao');
   }
-  if (hasCur('hip') || hasCur('rap')) {
+  if (hasWord('hip') || hasWord('rap')) {
     add('hip-hop/rap', 88, 'Chuẩn hóa Hip-Hop/Rap');
     add('trap', 68, 'Nhánh của Hip-Hop/Rap');
     add('r&b/soul', 60, 'Thường kết hợp cùng R&B');
   }
-  if (hasCur('indie') || hasCur('alternative')) {
+  // Only suggest indie rock / shoegaze when the tag is standalone 'indie' / 'alternative' (not 'indie pop') AND energy fits
+  if (hasExact('indie') || hasExact('alternative')) {
     add('indie pop', 72, 'Hòa trộn Indie + Pop');
-    add('indie rock', 70, 'Hòa trộn Indie + Rock');
+    if (eVal >= 54) add('indie rock', 68, 'Indie năng lượng khá/cao');
     add('dream pop', 62, 'Nhánh Indie mơ màng');
-    add('shoegaze', 58, 'Nhánh Alt/Indie');
+    if (eVal >= 50) add('shoegaze', 56, 'Nhánh Alt/Indie');
   }
 
   // 4) BPM + Waveform / Energy Acoustic signature cues

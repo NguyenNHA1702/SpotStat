@@ -39,6 +39,8 @@ const bridge = {
     ipcRenderer.invoke('app:save-background-settings', settings),
   enrichArtistGenres: (artistNames: string[]) =>
     ipcRenderer.invoke('genres:enrich-artists', artistNames),
+  inspectTrackGenres: (params: { trackName: string; artistName: string }) =>
+    ipcRenderer.invoke('genres:inspect-track', params),
   getAudioCache: () => ipcRenderer.invoke('audio:get-cache'),
   saveAudioCache: (entries: unknown) => ipcRenderer.invoke('audio:save-cache', entries),
   fetchTrackAudioPreview: (params: { trackName: string; artistName: string }) =>

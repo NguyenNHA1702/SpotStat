@@ -98,6 +98,10 @@ export interface SpotifyBridge {
     openAtLogin: boolean;
   }) => Promise<{ minimizeToTray: boolean; openAtLogin: boolean }>;
   enrichArtistGenres: (artistNames: string[]) => Promise<Record<string, string[]>>;
+  inspectTrackGenres?: (params: { trackName: string; artistName: string }) => Promise<{
+    signals: Array<{ genre: string; reason: string; weight: number }>;
+    country: string | null;
+  }>;
   getAudioCache: () => Promise<Record<string, AudioAnalysisEntry>>;
   saveAudioCache: (entries: Record<string, AudioAnalysisEntry>) => Promise<void>;
   fetchTrackAudioPreview: (params: {
