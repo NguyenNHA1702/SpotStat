@@ -274,6 +274,7 @@ export function TierListView({
   >({});
   const [loadingLiveMetaUri, setLoadingLiveMetaUri] = useState<string | null>(null);
   const surveySeenTargetsRef = useRef<Set<string>>(new Set());
+  const surveyKeyHandlerRef = useRef<((e: KeyboardEvent) => void) | null>(null);
 
   // Drag-and-drop state
   const [draggedUri, setDraggedUri] = useState<string | null>(null);
@@ -417,6 +418,15 @@ export function TierListView({
     return inspectActiveSurveyOnline(activeSurveyTarget.track, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subTab, activeSurveyTarget?.track?.uri]);
+
+  useEffect(() => {
+    if (subTab !== 'survey') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      surveyKeyHandlerRef.current?.(e);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [subTab]);
 
   // Quality Tier Maps (S..D by personal preference meta.tier)
   const qualityTierMap = useMemo(() => {
@@ -2435,9 +2445,40 @@ export function TierListView({
           const effectiveIntensityDone =
             surveyIntensityDone && (surveyIntensityStep > 0 || maxISteps === 0);
 
-          const pickWeightedSurveyIndices = (justDone?: {
+          // Coverage across 5 Mood bands (S/A/B/C/D intensity) and 5 Quality Tiers (S/A/B/C/D)
+          const allFiveTiers: TrackTier[] = ['S', 'A', 'B', 'C', 'D'];
+          const coveredMoodCounts: Record<TrackTier, number> = { S: 0, A: 0, B: 0, C: 0, D: 0 };
+          const coveredQualityCounts: Record<TrackTier, number> = { S: 0, A: 0, B: 0, C: 0, D: 0 };
+          const calibratedArtists = new Set<string>();
+          const calibratedTags = new Set<string>();
+          for (const item of surveyPool) {
+            if (item.isCalibrated) {
+              coveredMoodCounts[item.intensityTier] += 1;
+              for (const a of item.track.artists ?? []) calibratedArtists.add(a.name.trim().toLowerCase());
+              for (const t of item.mood.tags) calibratedTags.add(t);
+            }
+            if (item.meta?.tier) {
+              coveredQualityCounts[item.meta.tier] += 1;
+            }
+          }
+
+          const estimateLikelyQualityTier = (x: (typeof enrichedPool)[number]): TrackTier => {
+            const plays = x.skip.allTimePlays;
+            const skipPct = x.skip.recentPct ?? x.skip.allTimePct ?? 20;
+            if (plays >= 22 && skipPct < 14) return 'S';
+            if (plays >= 12 && skipPct < 22) return 'A';
+            if (skipPct >= 42 || (plays <= 2 && skipPct >= 28)) return 'D';
+            if (skipPct >= 30 || plays <= 4) return 'C';
+            return 'B';
+          };
+
+          const pickWeightedSurveyIndices = (opts?: {
             justRankedUri?: string;
+            justRankedTier?: TrackTier;
             justCalibratedUri?: string;
+            justCalibratedEnergy?: number;
+            preferredMoodBand?: TrackTier;
+            preferredQualityTier?: TrackTier;
           }) => {
             if (surveyPool.length < 2) return;
             if (targetUri) surveySeenTargetsRef.current.add(targetUri);
@@ -2445,14 +2486,31 @@ export function TierListView({
             const isNowRanked = (x: (typeof enrichedPool)[number]) =>
               Boolean(x.meta?.tier) ||
               Boolean(getTrackUserMeta(x.track)?.tier) ||
-              justDone?.justRankedUri === x.track.uri;
+              opts?.justRankedUri === x.track.uri;
             const isNowCalibrated = (x: (typeof enrichedPool)[number]) =>
               x.isCalibrated ||
               typeof getTrackUserMeta(x.track)?.manualEnergy === 'number' ||
-              justDone?.justCalibratedUri === x.track.uri;
+              opts?.justCalibratedUri === x.track.uri;
+
+            const effMoodCounts = { ...coveredMoodCounts };
+            if (opts?.justCalibratedEnergy !== undefined) {
+              effMoodCounts[energyToIntensityTier(opts.justCalibratedEnergy)] += 1;
+            }
+            const effQualityCounts = { ...coveredQualityCounts };
+            if (opts?.justRankedTier) {
+              effQualityCounts[opts.justRankedTier] += 1;
+            }
+
+            const missingMoodBands = new Set<TrackTier>(
+              allFiveTiers.filter((t) => effMoodCounts[t] === 0)
+            );
+            const missingQualityTiers = new Set<TrackTier>(
+              allFiveTiers.filter((t) => effQualityCounts[t] === 0)
+            );
 
             let candidates = surveyPool.filter(
               (x) =>
+                x.track.uri !== targetUri &&
                 !surveySeenTargetsRef.current.has(x.track.uri) &&
                 (!surveyFocusVerify || suspectSet.has(x.track.uri)) &&
                 (!playingTrack?.uri || x.track.uri !== playingTrack.uri || surveyPool.length <= 4)
@@ -2476,9 +2534,46 @@ export function TierListView({
             const uncalibrated = candidates.filter((x) => !isNowCalibrated(x) || !isNowRanked(x));
             const calibrated = candidates.filter((x) => isNowCalibrated(x) && isNowRanked(x));
 
+            const scoreCoverageCandidate = (x: (typeof enrichedPool)[number]) => {
+              let sc = Math.random() * 8;
+              const cal = isNowCalibrated(x);
+              const rnk = isNowRanked(x);
+              const likelyQ = estimateLikelyQualityTier(x);
+
+              if (opts?.preferredMoodBand && !cal && x.intensityTier === opts.preferredMoodBand) {
+                sc += 240;
+              }
+              if (opts?.preferredQualityTier && !rnk && likelyQ === opts.preferredQualityTier) {
+                sc += 220;
+              }
+              // Prioritize filling 1 anchor in EVERY Mood band & EVERY Tier first!
+              if (!cal && missingMoodBands.has(x.intensityTier)) sc += 130;
+              if (!rnk && missingQualityTiers.has(likelyQ)) sc += 100;
+
+              // Prefer unseen artists & genres for faster Calibration Learner convergence
+              const primaryArt = x.track.artists?.[0]?.name?.trim().toLowerCase() ?? '';
+              if (primaryArt && !calibratedArtists.has(primaryArt)) sc += 45;
+              if (x.mood.tags.some((t) => !calibratedTags.has(t))) sc += 32;
+
+              // Prefer familiar tracks (plays >= 5) so user recognizes them instantly without re-listening
+              if (x.skip.allTimePlays >= 12) sc += 26;
+              else if (x.skip.allTimePlays >= 5) sc += 16;
+
+              return sc;
+            };
+
             let chosen: (typeof enrichedPool)[number];
-            if (uncalibrated.length > 0 && (Math.random() < 0.8 || calibrated.length === 0)) {
-              chosen = pickFrom(uncalibrated);
+            const forceSpecific = Boolean(opts?.preferredMoodBand || opts?.preferredQualityTier);
+            if (
+              uncalibrated.length > 0 &&
+              (forceSpecific || missingMoodBands.size > 0 || missingQualityTiers.size > 0 || Math.random() < 0.85 || calibrated.length === 0)
+            ) {
+              const scoredPool = [...uncalibrated]
+                .map((x) => ({ x, sc: scoreCoverageCandidate(x) }))
+                .sort((a, b) => b.sc - a.sc);
+              // Pick randomly among top 4 highest-coverage candidates so repeated skips still explore
+              const topPool = scoredPool.slice(0, Math.min(4, scoredPool.length));
+              chosen = topPool[Math.floor(Math.random() * topPool.length)].x;
             } else if (calibrated.length > 0) {
               chosen = pickFrom(calibrated);
             } else {
@@ -2544,7 +2639,10 @@ export function TierListView({
               setSurveyQualityDone(true);
               if (effectiveIntensityDone || maxISteps === 0) {
                 setSurveyNotice('Đã tìm xong biên → Chuyển sang bài mới!');
-                pickWeightedSurveyIndices({ justRankedUri: target.track.uri });
+                pickWeightedSurveyIndices({
+                  justRankedUri: target.track.uri,
+                  justRankedTier: refQuality.meta?.tier ?? target.meta?.tier ?? undefined,
+                });
                 return;
               }
             } else {
@@ -2587,7 +2685,10 @@ export function TierListView({
               setSurveyIntensityDone(true);
               if (effectiveQualityDone || maxQSteps === 0) {
                 setSurveyNotice('Đã tìm xong biên → Chuyển sang bài mới!');
-                pickWeightedSurveyIndices({ justCalibratedUri: target.track.uri });
+                pickWeightedSurveyIndices({
+                  justCalibratedUri: target.track.uri,
+                  justCalibratedEnergy: target.effectiveEnergy,
+                });
                 return;
               }
             } else {
@@ -2652,6 +2753,78 @@ export function TierListView({
             );
           };
 
+          const quickCommitMood = (energyVal: number, msg: string) => {
+            const clamped = clampEnergy(energyVal);
+            setTrackEnergy(target.track, clamped);
+            setSurveyCount((c) => c + 1);
+            setSurveyIntensityDone(true);
+            setSurveyNotice(msg);
+            if (effectiveQualityDone || maxQSteps === 0 || Boolean(target.meta?.tier)) {
+              pickWeightedSurveyIndices({
+                justCalibratedUri: target.track.uri,
+                justCalibratedEnergy: clamped,
+              });
+            }
+          };
+
+          const quickCommitTier = (t: TrackTier) => {
+            saveTrackUserMeta(target.track, { tier: t });
+            setSurveyCount((c) => c + 1);
+            setSurveyQualityDone(true);
+            setSurveyNotice(`Đã chốt Tier ${t}`);
+            if (effectiveIntensityDone || maxISteps === 0 || target.isCalibrated) {
+              pickWeightedSurveyIndices({
+                justRankedUri: target.track.uri,
+                justRankedTier: t,
+              });
+            }
+          };
+
+          surveyKeyHandlerRef.current = (e: KeyboardEvent) => {
+            const tagName = (e.target as HTMLElement | null)?.tagName;
+            if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return;
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            const k = e.key.toLowerCase();
+            if (k === 'arrowright') {
+              e.preventDefault();
+              setSurveyNotice('Đã Skip sang bài khác');
+              pickWeightedSurveyIndices();
+            } else if (k === 'p') {
+              e.preventDefault();
+              onPlayTrack(target.track.uri);
+            } else if (k === '1' || k === 's') {
+              e.preventDefault();
+              quickCommitTier('S');
+            } else if (k === '2' || k === 'a') {
+              e.preventDefault();
+              quickCommitTier('A');
+            } else if (k === '3' || k === 'b') {
+              e.preventDefault();
+              quickCommitTier('B');
+            } else if (k === '4' || k === 'c') {
+              e.preventDefault();
+              quickCommitTier('C');
+            } else if (k === '5' || k === 'd') {
+              e.preventDefault();
+              quickCommitTier('D');
+            } else if (k === 'q') {
+              e.preventDefault();
+              quickCommitMood(28, 'Phím tắt Q: Mood Trầm (28/100)');
+            } else if (k === 'w') {
+              e.preventDefault();
+              quickCommitMood(56, 'Phím tắt W: Mood Nhịp vừa (56/100)');
+            } else if (k === 'e') {
+              e.preventDefault();
+              quickCommitMood(76, 'Phím tắt E: Mood Cao trào (76/100)');
+            } else if (k === 'r') {
+              e.preventDefault();
+              quickCommitMood(92, 'Phím tắt R: Mood Cực cháy (92/100)');
+            }
+          };
+
+          const coveredMoodCount = allFiveTiers.filter((t) => coveredMoodCounts[t] > 0).length;
+          const coveredQualityCount = allFiveTiers.filter((t) => coveredQualityCounts[t] > 0).length;
+
           return (
             <div className="p-5 rounded-2xl glass-card space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2696,7 +2869,12 @@ export function TierListView({
                     </button>
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    7 mức độ chấm chi tiết hơn trên từng mốc (tìm biên nhị phân tới tối đa {surveyMaxSteps} vòng). Nếu chưa có bài mốc nào, xếp nhanh bên dưới hoặc Skip!
+                    7 mức độ chấm chi tiết hơn trên từng mốc (tìm biên nhị phân tới tối đa {surveyMaxSteps} vòng).{' '}
+                    <span className="text-zinc-500">
+                      Phím tắt nhanh: <strong className="text-amber-300">S/A/B/C/D</strong> (hoặc 1–5) xếp Tier •{' '}
+                      <strong className="text-cyan-300">Q/W/E/R</strong> chốt Mood •{' '}
+                      <strong className="text-white">P</strong> nghe thử • <strong className="text-white">→</strong> Skip
+                    </span>
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -2712,7 +2890,7 @@ export function TierListView({
                       pickWeightedSurveyIndices();
                     }}
                     className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 text-xs font-semibold cursor-pointer"
-                    title="Bỏ qua bài này và lấy bài ngẫu nhiên khác"
+                    title="Bỏ qua bài này và lấy bài ngẫu nhiên khác (Phím →)"
                   >
                     Skip bài này
                   </button>
@@ -2723,6 +2901,71 @@ export function TierListView({
                   >
                     Bài ngẫu nhiên tiếp theo →
                   </button>
+                </div>
+              </div>
+
+              {/* Coverage Progress Strip: Ensure >=1 anchor in every Mood band & Tier first */}
+              <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 flex flex-wrap items-center justify-between gap-3 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-cyan-300 font-bold">
+                    Phủ 5 dải Mood ({coveredMoodCount}/5):
+                  </span>
+                  {allFiveTiers.map((t) => {
+                    const cnt = coveredMoodCounts[t];
+                    return (
+                      <button
+                        key={`cov-m-${t}`}
+                        type="button"
+                        onClick={() => {
+                          pickWeightedSurveyIndices({ preferredMoodBand: t });
+                          setSurveyNotice(`Đang lấy bài thuộc dải Mood ${t} để phủ mốc!`);
+                        }}
+                        title={
+                          cnt > 0
+                            ? `Đã có ${cnt} bài mốc dải Mood ${t} — bấm để cân thêm`
+                            : `Chưa có bài nào dải Mood ${t} — bấm để lấy ngay 1 bài!`
+                        }
+                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold cursor-pointer ${
+                          cnt > 0
+                            ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                            : 'bg-rose-500/15 border-rose-400/45 text-rose-200 hover:bg-rose-500/30 animate-pulse'
+                        }`}
+                      >
+                        Mood {t} {cnt > 0 ? `✓(${cnt})` : '✗'}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-amber-300 font-bold">
+                    Phủ 5 bậc Tier ({coveredQualityCount}/5):
+                  </span>
+                  {allFiveTiers.map((t) => {
+                    const cnt = coveredQualityCounts[t];
+                    return (
+                      <button
+                        key={`cov-q-${t}`}
+                        type="button"
+                        onClick={() => {
+                          pickWeightedSurveyIndices({ preferredQualityTier: t });
+                          setSurveyNotice(`Đang ưu tiên gợi ý bài dự đoán Tier ${t} để phủ mốc!`);
+                        }}
+                        title={
+                          cnt > 0
+                            ? `Đã có ${cnt} bài Tier ${t}`
+                            : `Chưa có bài nào Tier ${t} — bấm để tìm bài có khả năng thuộc Tier ${t}`
+                        }
+                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold cursor-pointer ${
+                          cnt > 0
+                            ? 'bg-amber-400/15 border-amber-300/45 text-amber-200'
+                            : 'bg-white/5 border-white/20 text-zinc-300 hover:border-amber-300/50'
+                        }`}
+                      >
+                        Tier {t} {cnt > 0 ? `✓(${cnt})` : '✗'}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -3076,6 +3319,31 @@ export function TierListView({
                           </button>
                         ))}
                       </div>
+
+                      {/* 1-Click Fast Mood Commit (skip remaining binary steps when you already know the vibe) */}
+                      <div className="pt-1.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                        <span className="text-zinc-400 font-semibold">⚡ Chốt nhanh 1 chạm:</span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {[
+                            { label: '🌙 Trầm (28) [Q]', e: 28, cls: 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200' },
+                            { label: '🎵 Vừa (56) [W]', e: 56, cls: 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200' },
+                            { label: '🔥 Mạnh (76) [E]', e: 76, cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200' },
+                            { label: '⚡ Cháy (92) [R]', e: 92, cls: 'bg-rose-500/20 border-rose-400/40 text-rose-200' },
+                            { label: `✓ Giữ tự động (${target.effectiveEnergy})`, e: target.effectiveEnergy, cls: 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' },
+                          ].map((qOpt) => (
+                            <button
+                              key={qOpt.label}
+                              type="button"
+                              onClick={() =>
+                                quickCommitMood(qOpt.e, `Chốt nhanh Mood ${qOpt.e}/100!`)
+                              }
+                              className={`px-2 py-1 rounded-lg border font-bold hover:brightness-125 cursor-pointer ${qOpt.cls}`}
+                            >
+                              {qOpt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </>
                   )}
                 </div>
@@ -3110,11 +3378,7 @@ export function TierListView({
                       <button
                         key={t}
                         type="button"
-                        onClick={() => {
-                          saveTrackUserMeta(target.track, { tier: t });
-                          setSurveyCount((c) => c + 1);
-                          setSurveyNotice(`Đã xếp Tier ${t}`);
-                        }}
+                        onClick={() => quickCommitTier(t)}
                         className={`w-7 h-7 rounded-lg text-xs font-black cursor-pointer ${
                           target.meta?.tier === t
                             ? 'bg-amber-400 text-black'
