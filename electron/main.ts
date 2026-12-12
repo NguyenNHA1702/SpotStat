@@ -819,36 +819,99 @@ ipcMain.handle(
           const res = await fetch(
             `https://vocadb.net/api/songs?query=${encodeURIComponent(
               cleanTrackTitle
-            )}&maxResults=3&nameMatchMode=Auto&fields=Tags`,
+            )}&maxResults=6&nameMatchMode=Auto&lang=Romaji&fields=Tags`,
             {
               headers: {
                 'User-Agent': 'SpotStats/1.0 (https://github.com/NguyenNHA1702/SpotStat)',
                 Accept: 'application/json',
               },
-              signal: AbortSignal.timeout(3500),
+              signal: AbortSignal.timeout(4000),
             }
           );
           if (!res.ok) return [] as string[];
           const json = (await res.json()) as {
             items?: Array<{
               artistString?: string;
+              songType?: string;
               name?: string;
-              defaultName?: string;
-              tags?: Array<{ tag?: { name?: string } }>;
+              tags?: Array<{ tag?: { name?: string }; count?: number }>;
             }>;
           };
           const lowerArtists = artistNames.map((a) => a.toLowerCase());
-          const matched = (json.items ?? []).find((it) => {
-            const artStr = (it.artistString ?? '').toLowerCase();
-            return lowerArtists.some((a) => artStr.includes(a));
-          });
+          const scored = (json.items ?? [])
+            .map((it) => {
+              const artStr = (it.artistString ?? '').toLowerCase();
+              const artistHits = lowerArtists.filter((a) => artStr.includes(a)).length;
+              const score = artistHits * 10 + (it.songType === 'Original' ? 2 : 0);
+              return { it, artistHits, score };
+            })
+            .filter((x) => x.artistHits > 0)
+            .sort((a, b) => b.score - a.score);
+
+          const matched = scored[0]?.it;
           if (!matched) return [] as string[];
-          const list = ['vocaloid'];
-          for (const tw of matched.tags ?? []) {
-            const tn = tw.tag?.name?.trim();
-            if (tn) list.push(tn);
+
+          const VOCADB_GENRE_ALLOW = new Map<string, string[]>([
+            ['vocaloud', ['vocaloid', 'metal']],
+            ['metal', ['metal']],
+            ['metalcore', ['metalcore']],
+            ['deathcore', ['death metal']],
+            ['nu metal', ['nu metal']],
+            ['rock', ['rock']],
+            ['hard rock', ['hard rock']],
+            ['pop rock', ['pop rock']],
+            ['soft rock', ['rock']],
+            ['j-rock', ['j-rock']],
+            ['j-pop', ['j-pop']],
+            ['pop', ['pop']],
+            ['punk', ['punk']],
+            ['emo', ['emo']],
+            ['electronic', ['electronic']],
+            ['electro', ['electronic']],
+            ['edm', ['edm']],
+            ['dubstep', ['dubstep']],
+            ['drum and bass', ['drum and bass']],
+            ['breakcore', ['breakcore']],
+            ['trance', ['trance']],
+            ['house', ['house']],
+            ['techno', ['techno']],
+            ['future bass', ['future bass']],
+            ['hyperpop', ['hyperpop']],
+            ['synthpop', ['synthpop']],
+            ['ballad', ['ballad']],
+            ['acoustic', ['acoustic']],
+            ['contemporary folk', ['acoustic']],
+            ['folk', ['acoustic']],
+            ['jazz', ['jazz']],
+            ['classical', ['classical']],
+            ['hip-hop', ['hip-hop/rap']],
+            ['rap', ['hip-hop/rap']],
+            ['r&b', ['r&b/soul']],
+            ['lo-fi', ['lo-fi']],
+            ['denpa', ['denpa']],
+            ['shoegaze', ['shoegaze']],
+            ['city pop', ['city pop']],
+            ['ambient', ['ambient']],
+          ]);
+
+          const list: string[] = ['vocaloid'];
+          const seenVdb = new Set<string>(['vocaloid']);
+          const sortedTags = [...(matched.tags ?? [])].sort(
+            (a, b) => (b.count ?? 0) - (a.count ?? 0)
+          );
+          for (const tw of sortedTags) {
+            const rawName = tw.tag?.name?.trim().toLowerCase();
+            if (!rawName) continue;
+            const mapped = VOCADB_GENRE_ALLOW.get(rawName);
+            if (!mapped) continue;
+            for (const g of mapped) {
+              if (!seenVdb.has(g)) {
+                seenVdb.add(g);
+                list.push(g);
+              }
+            }
           }
-          return list.slice(0, 5);
+          return list.slice(0, 6);
         } catch {
           return [] as string[];
         }
@@ -880,7 +943,11 @@ ipcMain.handle(
           const json = (await res.json()) as {
             results?: Array<{ primaryGenreName?: string; artistName?: string; trackName?: string }>;
           };
-          return json.results?.[0] ?? null;
+          const hit = json.results?.[0];
+          if (hit?.artistName && artistName && hit.artistName.toLowerCase().includes(artistName.toLowerCase())) {
+            return hit;
+          }
+          return null;
         } catch {
           return null;
         }

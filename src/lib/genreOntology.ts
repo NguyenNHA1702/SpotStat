@@ -331,7 +331,7 @@ const VIETNAMESE_CHAR_RE = /[ăâđêôơưàáảãạằắẳẵặầấẩ�
 const JAPANESE_CHAR_RE = /[\u3040-\u309f\u30a0-\u30ff]/;
 const HANGUL_CHAR_RE = /[\uac00-\ud7af]/;
 const VOCALOID_VOICEBANK_RE =
-  /(hatsune miku|kasane teto|teto kasane|kaai yuki|yuki kaai|kagamine|megurine luka|gumi\b|megpoid|kafu\b|v flower|v4 flower|ci flower|zundamon|ia\b|kaito\b|meiko\b|camui gakupo|gackpoid|yuzuki yukari|kizuna akari|otomachi una|adachi rei|namine ritsu|utane uta|defoko|tsurumaki maki|haruno sora|fukase\b|eleanor forte|solaria\b|chis-a|yi xi\b|vocaloid|utau\b|synthesizer v|synthv|cevio|voicevox)/i;
+  /(hatsune miku|初音ミク|kasane teto|teto kasane|重音テト|kaai yuki|yuki kaai|歌愛ユキ|miyamai moca|宮舞モカ|kagamine|鏡音|megurine luka|巡音ルカ|gumi\b|megpoid|kafu\b|可不|v flower|v4 flower|ci flower|zundamon|ずんだもん|ia\b|kaito\b|meiko\b|camui gakupo|gackpoid|yuzuki yukari|結月ゆかり|kizuna akari|紲星あかり|otomachi una|音街ウナ|adachi rei|足立レイ|namine ritsu|utane uta|defoko|tsurumaki maki|haruno sora|fukase\b|eleanor forte|solaria\b|chis-a|yi xi\b|vocaloid|utau\b|synthesizer v|synthv|cevio|voicevox|voicepeak)/i;
 const JAPANESE_ROMAJI_RE =
   /\b(ikanaide|shounen|syoujo|shoujo|kotoba|kokoro|sayonara|yume|hikari|sekai|mirai|sora|kaze|sakura|yoru|namida|koi|kimi|boku|watashi|arigatou|hontou|zenbu|itsumo|dake|kono|ano|monogatari|utau|uta)\b/i;
 
@@ -411,11 +411,11 @@ export function suggestTrackGenresFromMetadata(
       add('j-pop', 64, 'Thị trường nhạc Vocaloid');
     }
   }
-  if (/(original soundtrack|\bost\b|opening|ending|theme song|insert song|\bop\b|\bed\b|tv size|anime)/i.test(fullText)) {
+  if (/(original soundtrack|\bost\b|opening|ending|theme song|insert song|tv size|anime soundtrack)/i.test(fullText)) {
     add('anime', 92, 'Từ khóa OST / Opening / Ending');
     add('soundtrack', 80, 'Nhạc phim / Soundtrack');
   }
-  if (/(game|boss theme|battle theme|\bbgm\b|genshin|honkai|arknights|blue archive|touhou|undertale|persona|nikke|zzz)/i.test(fullText)) {
+  if (/(video game|game ost|game soundtrack|boss theme|battle theme|\bbgm\b|genshin|honkai|arknights|blue archive|touhou|undertale|persona \d)/i.test(fullText)) {
     add('game ost', 90, 'Từ khóa Game OST / BGM');
     add('soundtrack', 74, 'Nhạc nền Game');
   }
