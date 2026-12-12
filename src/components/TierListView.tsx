@@ -2800,21 +2800,25 @@ export function TierListView({
                   .map(([g]) => g)
                   .filter((g) => !curGenres.includes(g));
 
-                // Collect sibling tracks & collaborations by the same artist from library/history (catches V-Pop even on ASCII track titles like "W/N - id 072019")
+                // Collect sibling tracks & calibrated count for this artist (gate heuristic suggestions behind >= 5 calibrated tracks OR online tools)
                 const primaryLower = (primary?.name ?? '').trim().toLowerCase();
                 const siblingPieces: string[] = [];
+                let artistCalibratedCount = 0;
+                let artistCalibratedSumE = 0;
                 if (primaryLower) {
                   for (const x of enrichedPool) {
-                    if (
-                      x.track.uri !== target.track.uri &&
-                      (x.track.artists ?? []).some((a) => a.name.trim().toLowerCase() === primaryLower)
-                    ) {
-                      siblingPieces.push(
-                        x.track.name,
-                        x.track.album?.name ?? '',
-                        ...(x.track.artists ?? []).map((a) => a.name)
-                      );
-                      if (siblingPieces.length >= 60) break;
+                    if ((x.track.artists ?? []).some((a) => a.name.trim().toLowerCase() === primaryLower)) {
+                      if (x.isCalibrated || Boolean(x.meta?.tier)) {
+                        artistCalibratedCount += 1;
+                        artistCalibratedSumE += x.effectiveEnergy;
+                      }
+                      if (x.track.uri !== target.track.uri && siblingPieces.length < 60) {
+                        siblingPieces.push(
+                          x.track.name,
+                          x.track.album?.name ?? '',
+                          ...(x.track.artists ?? []).map((a) => a.name)
+                        );
+                      }
                     }
                   }
                   for (const st of historyStats?.topTracks ?? []) {
@@ -2824,6 +2828,10 @@ export function TierListView({
                     }
                   }
                 }
+                const artistCalibratedAvgEnergy =
+                  artistCalibratedCount > 0
+                    ? Math.round((artistCalibratedSumE / artistCalibratedCount) * 10) / 10
+                    : null;
                 const liveInfo = liveMetadataByUri[target.track.uri];
 
                 const metadataSuggestions = suggestTrackGenresFromMetadata(
@@ -2836,6 +2844,8 @@ export function TierListView({
                     parentOverrides: genreParentMap,
                     artistTracksText: siblingPieces.join(' '),
                     onlineSignals: liveInfo?.signals,
+                    artistCalibratedCount,
+                    artistCalibratedAvgEnergy,
                   }
                 );
                 const metaRecMap = new Map(metadataSuggestions.map((s) => [s.genre, s]));
@@ -2976,18 +2986,26 @@ export function TierListView({
                     {/* Metadata-Inferred Suggestions (highlighted New-to-System tags) */}
                     <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/25 space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                        <div className="font-bold text-emerald-300 flex items-center gap-1 flex-wrap">
+                        <div className="font-bold text-emerald-300 flex items-center gap-1.5 flex-wrap">
                           <Sparkles className="w-3 h-3 shrink-0" />
-                          <span>Đề xuất từ Metadata</span>
+                          <span>Đề xuất từ Tool &amp; Cân tay</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded-full text-[9px] font-bold border ${
+                              artistCalibratedCount >= 5
+                                ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                                : 'bg-white/5 border-white/10 text-zinc-400'
+                            }`}
+                          >
+                            Cân tay nghệ sĩ: {artistCalibratedCount}/5 bài{' '}
+                            {artistCalibratedCount >= 5 ? '✓ Mở gợi ý theo gu' : '(chỉ hiện từ Tool)'}
+                          </span>
                           <span className="text-zinc-400 font-normal">
-                            (Spotify/Tag hiện tại •{' '}
-                            {siblingPieces.length > 0 ? 'bài cùng nghệ sĩ • ' : ''}
+                            •{' '}
                             {liveInfo?.country
-                              ? `MusicBrainz [${liveInfo.country}] + iTunes`
+                              ? `MusicBrainz [${liveInfo.country}] / VocaDB / iTunes`
                               : loadingLiveMetaUri === target.track.uri
-                                ? 'đang quét MusicBrainz/iTunes...'
-                                : 'iTunes/MusicBrainz'}
-                            )
+                                ? 'đang quét MusicBrainz/VocaDB/iTunes...'
+                                : 'VocaDB / MusicBrainz / iTunes'}
                           </span>
                         </div>
                         {window.spotifyBridge?.inspectTrackGenres && (
