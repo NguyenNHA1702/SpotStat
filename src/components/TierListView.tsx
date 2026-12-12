@@ -24,11 +24,12 @@ import { estimateTrackMood, formatMmSs, getSkipMetrics, getTrackTags } from '../
 import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
 import {
   CANONICAL_GENRES,
-  getGenreParent,
+  getGenreParents,
   loadGenreParentMap,
   normalizeGenreName,
   saveGenreParentMap,
   suggestTrackGenresFromMetadata,
+  type GenreParentValue,
 } from '../lib/genreOntology';
 import { loadGenreWeights, saveGenreWeights } from '../lib/spotifyApi';
 import {
@@ -237,7 +238,7 @@ export function TierListView({
   const [surveyNotice, setSurveyNotice] = useState<string | null>(null);
   const [surveyGenreInput, setSurveyGenreInput] = useState('');
   const [quickConfigGenre, setQuickConfigGenre] = useState<string | null>(null);
-  const [genreParentMap, setGenreParentMap] = useState<Record<string, string | null>>(() =>
+  const [genreParentMap, setGenreParentMap] = useState<Record<string, GenreParentValue>>(() =>
     loadGenreParentMap()
   );
   const [genreWeightMap, setGenreWeightMap] = useState(() => loadGenreWeights());
@@ -1601,19 +1602,30 @@ export function TierListView({
             none: { top: 90, height: 8 },
           };
 
+          // Build exact 1-based intra-tier rank (#1, #2, #3...) directly from qualityTierMap
+          const tierRankByUri = new Map<string, { rank: number; total: number }>();
+          for (const t of ['S', 'A', 'B', 'C', 'D'] as const) {
+            const list = qualityTierMap[t];
+            list.forEach((item, rIdx) => {
+              tierRankByUri.set(item.track.uri, { rank: rIdx + 1, total: list.length });
+            });
+          }
+
           const plotted = matrixItems.slice(0, 220).map((it, idx) => {
             const band = tierBandTop[it.meta?.tier ?? 'none'];
-            const eloNorm = Math.max(
-              0,
-              Math.min(1, ((it.meta?.ratingScore ?? 1000) - 820) / 420)
-            );
-            // Higher ratingScore -> higher visually (smaller top %)
-            const deterministicOffset = ((idx * 37) % 10) / 10;
-            const yPct = it.meta?.tier
-              ? band.top + (1 - eloNorm) * (band.height - 3) + deterministicOffset * 1.5
-              : band.top + deterministicOffset * 5;
+            const rankInfo = tierRankByUri.get(it.track.uri);
+            let yPct: number;
+            if (it.meta?.tier && rankInfo) {
+              // #1 sits cleanly at top of its Tier band; #N sits near the bottom of the band
+              const rankFrac =
+                rankInfo.total <= 1 ? 0.15 : (rankInfo.rank - 1) / (rankInfo.total - 1);
+              yPct = band.top + 1.2 + rankFrac * Math.max(1, band.height - 2.8);
+            } else {
+              const deterministicOffset = ((idx * 37) % 10) / 10;
+              yPct = band.top + deterministicOffset * 5.5;
+            }
             const xPct = Math.max(2, Math.min(98, it.effectiveEnergy));
-            return { ...it, xPct, yPct };
+            return { ...it, xPct, yPct, tierRank: rankInfo?.rank ?? null };
           });
 
           const quadrants = [
@@ -1680,17 +1692,21 @@ export function TierListView({
               nextTier = 'D';
               bandFrac = 1 - Math.min(1, (yPct - 73) / 17);
             }
-            const nextScore = Math.round(900 + Math.max(0, Math.min(1, bandFrac)) * 320);
-            saveTrackUserMeta(found.track, {
-              tier: nextTier,
-              ratingScore: nextScore,
-              manualEnergy: nextEnergy,
-              manualMood: nextEnergy >= 68 ? 'peak' : nextEnergy >= 42 ? 'mid' : 'chill',
-            });
+            const targetListLen = qualityTierMap[nextTier].filter(
+              (x) => x.track.uri !== found.track.uri
+            ).length;
+            const targetIdx = Math.max(
+              0,
+              Math.min(targetListLen, Math.round((1 - Math.max(0, Math.min(1, bandFrac))) * targetListLen))
+            );
+            reorderWithinQualityTier(nextTier, found.track.uri, targetIdx);
+            setTrackEnergy(found.track, nextEnergy);
             setSelectedUri(found.track.uri);
           };
 
           const hoveredItem = matrixHoveredUri ? trackByUri.get(matrixHoveredUri) : null;
+          const hoveredRank = hoveredItem ? tierRankByUri.get(hoveredItem.track.uri)?.rank : null;
+          const selectedRank = selectedItem ? tierRankByUri.get(selectedItem.track.uri)?.rank : null;
 
           return (
             <div className="space-y-4">
@@ -1782,6 +1798,7 @@ export function TierListView({
                       {hoveredItem.track.name} •{' '}
                       <span className="text-amber-300">
                         Tier {hoveredItem.meta?.tier ?? '—'}
+                        {hoveredRank ? ` #${hoveredRank}` : ''}
                       </span>{' '}
                       • <span className="text-cyan-300">Mood {hoveredItem.effectiveEnergy}/100</span>
                     </span>
@@ -1890,7 +1907,7 @@ export function TierListView({
                             onPlayTrack(it.track.uri);
                           }}
                           style={{ left: `${it.xPct}%`, top: `${it.yPct}%` }}
-                          title={`${it.track.name} — Tier ${it.meta?.tier ?? '—'} • Mood ${it.effectiveEnergy}/100`}
+                          title={`${it.track.name} — Tier ${it.meta?.tier ?? '—'}${it.tierRank ? ` #${it.tierRank}` : ''} • Mood ${it.effectiveEnergy}/100`}
                           className={`absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full border-2 shadow-md transition-transform cursor-grab active:cursor-grabbing overflow-hidden flex items-center justify-center text-[9px] font-black ${
                             isSel
                               ? 'scale-125 border-white ring-2 ring-purple-400 z-30'
@@ -1947,6 +1964,7 @@ export function TierListView({
                         {(selectedItem.track.artists ?? []).map((a) => a.name).join(', ')} •{' '}
                         <span className="text-amber-300 font-bold">
                           Tier {selectedItem.meta?.tier ?? '—'}
+                          {selectedRank ? ` #${selectedRank}` : ''}
                         </span>{' '}
                         • <span className="text-cyan-300 font-bold">Mood {selectedItem.effectiveEnergy}/100</span>
                       </div>
@@ -2217,7 +2235,7 @@ export function TierListView({
                 </span>
                 {item.skip.allTimePct !== null && (
                   <span className="px-1.5 py-0.5 rounded bg-black/45 border border-white/10 text-zinc-300">
-                    Skip AT: {item.skip.allTimePct}%
+                    Skip AT: {Math.round(item.skip.allTimePct * 10) / 10}%
                   </span>
                 )}
                 {item.skip.recentPct !== null && (
@@ -2228,7 +2246,7 @@ export function TierListView({
                         : 'bg-black/45 border-white/10 text-zinc-300'
                     }`}
                   >
-                    Skip 90d: {item.skip.recentPct}%{burnout ? ' ↑' : ''}
+                    Skip 90d: {Math.round(item.skip.recentPct * 10) / 10}%{burnout ? ' ↑' : ''}
                   </span>
                 )}
                 {item.mood.bpm && (
@@ -2916,36 +2934,55 @@ export function TierListView({
                       </div>
                     )}
 
-                    {/* Inline Quick Branch Config for Newly Added or Selected Genre */}
+                    {/* Inline Quick Branch Config for Newly Added or Selected Genre (supports 1 OR 2 fused parents!) */}
                     {quickConfigGenre && (() => {
-                      const activeParent =
-                        getGenreParent(quickConfigGenre, genreParentMap) ?? '';
+                      const activeParents = getGenreParents(quickConfigGenre, genreParentMap);
+                      const parent1 = activeParents[0] ?? '';
+                      const parent2 = activeParents[1] ?? '';
                       const curWeights = genreWeightMap[quickConfigGenre];
+                      const saveQuickParents = (p1: string, p2: string) => {
+                        const list = Array.from(
+                          new Set([p1, p2].map((x) => x.trim()).filter((x) => x && x !== quickConfigGenre))
+                        );
+                        const nextVal: GenreParentValue =
+                          list.length === 0 ? null : list.length === 1 ? list[0] : list;
+                        const nextMap = { ...genreParentMap, [quickConfigGenre]: nextVal };
+                        setGenreParentMap(nextMap);
+                        saveGenreParentMap(nextMap);
+                        setSurveyNotice(
+                          list.length >= 2
+                            ? `Đã ghép "${quickConfigGenre}" từ [${list.join(' + ')}]`
+                            : list.length === 1
+                              ? `Đã gắn "${quickConfigGenre}" vào nhánh "${list[0]}"`
+                              : `Đã đặt "${quickConfigGenre}" làm nhánh Gốc (Root)`
+                        );
+                      };
+                      const applyQuickWeights = (parts: Array<{ target: string; pct: number }> | null, msg: string) => {
+                        const nextW = { ...genreWeightMap };
+                        if (!parts || parts.length === 0) {
+                          delete nextW[quickConfigGenre];
+                        } else {
+                          nextW[quickConfigGenre] = parts;
+                        }
+                        setGenreWeightMap(nextW);
+                        saveGenreWeights(nextW);
+                        onUpdateArtistGenres(keys, curGenres);
+                        setSurveyNotice(msg);
+                      };
+
                       return (
                         <div className="p-2.5 rounded-xl bg-cyan-500/[0.08] border border-cyan-400/35 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-black text-cyan-200 flex items-center gap-1">
                               <GitBranch className="w-3.5 h-3.5" />
-                              Cấu hình nhánh nhanh: &quot;{quickConfigGenre}&quot;
+                              Cấu hình nhanh: &quot;{quickConfigGenre}&quot;
                             </span>
+
                             <label className="inline-flex items-center gap-1 text-zinc-300">
-                              <span>Nhánh cha:</span>
+                              <span>Cha 1:</span>
                               <select
-                                value={activeParent}
-                                onChange={(e) => {
-                                  const nextParent = e.target.value || null;
-                                  const nextMap = {
-                                    ...genreParentMap,
-                                    [quickConfigGenre]: nextParent,
-                                  };
-                                  setGenreParentMap(nextMap);
-                                  saveGenreParentMap(nextMap);
-                                  setSurveyNotice(
-                                    nextParent
-                                      ? `Đã gắn "${quickConfigGenre}" vào nhánh "${nextParent}"`
-                                      : `Đã đặt "${quickConfigGenre}" làm nhánh Gốc (Root)`
-                                  );
-                                }}
+                                value={parent1}
+                                onChange={(e) => saveQuickParents(e.target.value, parent2)}
                                 className="bg-black/60 border border-white/15 rounded-full px-2 py-0.5 text-[11px] text-white"
                               >
                                 <option value="">Nhánh Gốc (Root)</option>
@@ -2957,18 +2994,32 @@ export function TierListView({
                               </select>
                             </label>
 
-                            {activeParent && (
-                              <div className="inline-flex items-center gap-1">
+                            <label className="inline-flex items-center gap-1 text-purple-200">
+                              <span>+ Ghép Cha 2:</span>
+                              <select
+                                value={parent2}
+                                onChange={(e) => saveQuickParents(parent1, e.target.value)}
+                                className="bg-black/60 border border-purple-400/35 rounded-full px-2 py-0.5 text-[11px] text-white"
+                              >
+                                <option value="">(Không ghép)</option>
+                                {allParentOptions
+                                  .filter((p) => p !== parent1)
+                                  .map((p) => (
+                                    <option key={p} value={p}>
+                                      {p}
+                                    </option>
+                                  ))}
+                              </select>
+                            </label>
+
+                            {parent1 && (
+                              <div className="inline-flex flex-wrap items-center gap-1">
                                 <span className="text-zinc-400 text-[10px]">Tỉ lệ Race:</span>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    const nextW = { ...genreWeightMap };
-                                    delete nextW[quickConfigGenre];
-                                    setGenreWeightMap(nextW);
-                                    saveGenreWeights(nextW);
-                                    setSurveyNotice(`"${quickConfigGenre}" tính 100% độc lập`);
-                                  }}
+                                  onClick={() =>
+                                    applyQuickWeights(null, `"${quickConfigGenre}" tính 100% độc lập`)
+                                  }
                                   className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
                                     !curWeights
                                       ? 'bg-cyan-400 text-black border-cyan-300 font-bold'
@@ -2977,56 +3028,114 @@ export function TierListView({
                                 >
                                   100% riêng
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const nextW = {
-                                      ...genreWeightMap,
-                                      [quickConfigGenre]: [
-                                        { target: quickConfigGenre, pct: 60 },
-                                        { target: activeParent, pct: 40 },
-                                      ],
-                                    };
-                                    setGenreWeightMap(nextW);
-                                    saveGenreWeights(nextW);
-                                    onUpdateArtistGenres(keys, curGenres);
-                                    setSurveyNotice(
-                                      `Đã chia "${quickConfigGenre}" = 60% + 40% ${activeParent}!`
-                                    );
-                                  }}
-                                  className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
-                                    curWeights?.[0]?.pct === 60
-                                      ? 'bg-emerald-400 text-black border-emerald-300 font-bold'
-                                      : 'bg-white/5 border-white/10 text-zinc-300'
-                                  }`}
-                                >
-                                  60% + 40% {activeParent}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const nextW = {
-                                      ...genreWeightMap,
-                                      [quickConfigGenre]: [
-                                        { target: quickConfigGenre, pct: 50 },
-                                        { target: activeParent, pct: 50 },
-                                      ],
-                                    };
-                                    setGenreWeightMap(nextW);
-                                    saveGenreWeights(nextW);
-                                    onUpdateArtistGenres(keys, curGenres);
-                                    setSurveyNotice(
-                                      `Đã chia "${quickConfigGenre}" = 50% + 50% ${activeParent}!`
-                                    );
-                                  }}
-                                  className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
-                                    curWeights?.[0]?.pct === 50
-                                      ? 'bg-emerald-400 text-black border-emerald-300 font-bold'
-                                      : 'bg-white/5 border-white/10 text-zinc-300'
-                                  }`}
-                                >
-                                  50% / 50%
-                                </button>
+
+                                {parent2 ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        applyQuickWeights(
+                                          [
+                                            { target: parent1, pct: 50 },
+                                            { target: parent2, pct: 50 },
+                                          ],
+                                          `Ghép "${quickConfigGenre}" = 50% ${parent1} + 50% ${parent2}!`
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                        curWeights?.length === 2 &&
+                                        curWeights[0].target === parent1 &&
+                                        curWeights[0].pct === 50
+                                          ? 'bg-purple-400 text-black border-purple-300 font-bold'
+                                          : 'bg-white/5 border-white/10 text-zinc-200'
+                                      }`}
+                                    >
+                                      50% {parent1} + 50% {parent2}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        applyQuickWeights(
+                                          [
+                                            { target: parent1, pct: 60 },
+                                            { target: parent2, pct: 40 },
+                                          ],
+                                          `Ghép "${quickConfigGenre}" = 60% ${parent1} + 40% ${parent2}!`
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                        curWeights?.length === 2 &&
+                                        curWeights[0].target === parent1 &&
+                                        curWeights[0].pct === 60
+                                          ? 'bg-emerald-400 text-black border-emerald-300 font-bold'
+                                          : 'bg-white/5 border-white/10 text-zinc-200'
+                                      }`}
+                                    >
+                                      60% {parent1} / 40% {parent2}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        applyQuickWeights(
+                                          [
+                                            { target: quickConfigGenre, pct: 40 },
+                                            { target: parent1, pct: 30 },
+                                            { target: parent2, pct: 30 },
+                                          ],
+                                          `Chia 3: 40% ${quickConfigGenre} + 30% ${parent1} + 30% ${parent2}!`
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                        curWeights?.length === 3
+                                          ? 'bg-amber-400 text-black border-amber-300 font-bold'
+                                          : 'bg-white/5 border-white/10 text-zinc-200'
+                                      }`}
+                                    >
+                                      40% chính + 30/30
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        applyQuickWeights(
+                                          [
+                                            { target: quickConfigGenre, pct: 60 },
+                                            { target: parent1, pct: 40 },
+                                          ],
+                                          `Đã chia "${quickConfigGenre}" = 60% + 40% ${parent1}!`
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                        curWeights?.[0]?.pct === 60
+                                          ? 'bg-emerald-400 text-black border-emerald-300 font-bold'
+                                          : 'bg-white/5 border-white/10 text-zinc-300'
+                                      }`}
+                                    >
+                                      60% + 40% {parent1}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        applyQuickWeights(
+                                          [
+                                            { target: quickConfigGenre, pct: 50 },
+                                            { target: parent1, pct: 50 },
+                                          ],
+                                          `Đã chia "${quickConfigGenre}" = 50% + 50% ${parent1}!`
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                        curWeights?.[0]?.pct === 50
+                                          ? 'bg-emerald-400 text-black border-emerald-300 font-bold'
+                                          : 'bg-white/5 border-white/10 text-zinc-300'
+                                      }`}
+                                    >
+                                      50% / 50%
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             )}
                           </div>

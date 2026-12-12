@@ -240,18 +240,20 @@ export function getCanonicalDef(genre: string): CanonicalGenreDef | undefined {
   return DEF_BY_ID.get(normalizeGenreName(genre));
 }
 
-export function loadGenreParentMap(): Record<string, string | null> {
+export type GenreParentValue = string | string[] | null;
+
+export function loadGenreParentMap(): Record<string, GenreParentValue> {
   try {
     const raw = localStorage.getItem(GENRE_PARENTS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string | null>) : {};
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, GenreParentValue>) : {};
   } catch {
     return {};
   }
 }
 
-export function saveGenreParentMap(map: Record<string, string | null>): void {
+export function saveGenreParentMap(map: Record<string, GenreParentValue>): void {
   try {
     localStorage.setItem(GENRE_PARENTS_KEY, JSON.stringify(map));
   } catch {
@@ -259,35 +261,62 @@ export function saveGenreParentMap(map: Record<string, string | null>): void {
   }
 }
 
-export function getGenreParent(
+export function getGenreParents(
   genre: string,
-  overrides?: Record<string, string | null>
-): string | null {
+  overrides?: Record<string, GenreParentValue>
+): string[] {
   const norm = genre.trim().toLowerCase();
   if (overrides && Object.prototype.hasOwnProperty.call(overrides, norm)) {
-    return overrides[norm] || null;
+    const val = overrides[norm];
+    if (!val) return [];
+    const arr = Array.isArray(val) ? val : [val];
+    return Array.from(
+      new Set(arr.map((x) => x.trim().toLowerCase()).filter((x) => Boolean(x) && x !== norm))
+    );
   }
   const canon = getCanonicalDef(norm);
-  if (canon && canon.parent !== norm) return canon.parent;
+  if (canon) {
+    const parents: string[] = [];
+    if (canon.parent && canon.parent !== norm) parents.push(canon.parent);
+    if (canon.defaultWeights?.length) {
+      for (const w of canon.defaultWeights) {
+        if (w.target !== norm && !parents.includes(w.target)) {
+          parents.push(w.target);
+        }
+      }
+    }
+    return parents.slice(0, 2);
+  }
   // Heuristic fallback for unknown compound genres like "japanese alt rock", "synth rock", etc.
-  if (norm.includes('metal') && norm !== 'metal') return 'metal';
-  if (norm.includes('rock') && norm !== 'rock') return 'rock';
-  if (norm.includes('pop') && norm !== 'pop') return 'pop';
-  if (norm.includes('rap') || norm.includes('hip hop') || norm.includes('hip-hop')) return 'hip-hop/rap';
-  if (norm.includes('r&b') || norm.includes('soul')) return 'r&b/soul';
-  if (norm.includes('jazz')) return 'jazz';
-  if (norm.includes('indie') && norm !== 'indie') return 'indie';
+  const guessed: string[] = [];
+  if (norm.includes('metal') && norm !== 'metal') guessed.push('metal');
+  if (norm.includes('rock') && norm !== 'rock') guessed.push('rock');
+  if (norm.includes('pop') && norm !== 'pop') guessed.push('pop');
+  if (norm.includes('rap') || norm.includes('hip hop') || norm.includes('hip-hop')) {
+    guessed.push('hip-hop/rap');
+  }
+  if (norm.includes('r&b') || norm.includes('soul')) guessed.push('r&b/soul');
+  if (norm.includes('jazz') && norm !== 'jazz') guessed.push('jazz');
+  if (norm.includes('indie') && norm !== 'indie') guessed.push('indie');
   if (
     norm.includes('edm') ||
     norm.includes('house') ||
     norm.includes('techno') ||
     norm.includes('bass') ||
     norm.includes('electro') ||
+    norm.includes('synth') ||
     norm.includes('core')
   ) {
-    return 'electronic';
+    if (norm !== 'electronic') guessed.push('electronic');
   }
-  return null;
+  return Array.from(new Set(guessed)).slice(0, 2);
+}
+
+export function getGenreParent(
+  genre: string,
+  overrides?: Record<string, GenreParentValue>
+): string | null {
+  return getGenreParents(genre, overrides)[0] ?? null;
 }
 
 export interface GenreSuggestion {
@@ -313,7 +342,7 @@ export function suggestTrackGenresFromMetadata(
     bpm?: number | null;
     energy?: number;
     existingSystemGenres?: Set<string>;
-    parentOverrides?: Record<string, string | null>;
+    parentOverrides?: Record<string, GenreParentValue>;
   } = {}
 ): GenreSuggestion[] {
   const existingSystem = options.existingSystemGenres ?? new Set<string>();

@@ -29,9 +29,11 @@ import {
   findStandardizableAliases,
   getCanonicalDef,
   getGenreParent,
+  getGenreParents,
   loadGenreParentMap,
   normalizeGenreName,
   saveGenreParentMap,
+  type GenreParentValue,
 } from '../lib/genreOntology';
 import {
   loadGenreWeights,
@@ -116,7 +118,7 @@ export function GenreManagerView({
   );
 
   // Ontology parent overrides
-  const [parentMap, setParentMap] = useState<Record<string, string | null>>(() =>
+  const [parentMap, setParentMap] = useState<Record<string, GenreParentValue>>(() =>
     loadGenreParentMap()
   );
 
@@ -309,25 +311,37 @@ export function GenreManagerView({
     // Include intermediate canonical parents so sub-branches group cleanly even if parent has 0 direct artists
     const nodesToInclude = new Set<string>(visibleSet);
     for (const g of visibleSet) {
-      let cur: string | null = getGenreParent(g, parentMap);
-      const guard = new Set<string>([g]);
-      while (cur && !guard.has(cur) && guard.size < 6) {
-        guard.add(cur);
+      const queue = [...getGenreParents(g, parentMap)];
+      const visited = new Set<string>([g]);
+      while (queue.length > 0 && visited.size < 16) {
+        const cur = queue.shift()!;
+        if (!cur || visited.has(cur)) continue;
+        visited.add(cur);
         if (!q || cur.includes(q) || summaryByGenre.has(cur) || visibleSet.has(g)) {
           nodesToInclude.add(cur);
         }
-        cur = getGenreParent(cur, parentMap);
+        for (const gp of getGenreParents(cur, parentMap)) {
+          if (!visited.has(gp)) queue.push(gp);
+        }
       }
     }
 
     const childrenByParent = new Map<string | null, string[]>();
     for (const g of nodesToInclude) {
-      let p = getGenreParent(g, parentMap);
-      if (p && !nodesToInclude.has(p)) p = null;
-      if (p === g) p = null;
-      const arr = childrenByParent.get(p) ?? [];
-      arr.push(g);
-      childrenByParent.set(p, arr);
+      const parents = getGenreParents(g, parentMap).filter(
+        (p) => p !== g && nodesToInclude.has(p)
+      );
+      if (parents.length === 0) {
+        const arr = childrenByParent.get(null) ?? [];
+        arr.push(g);
+        childrenByParent.set(null, arr);
+      } else {
+        for (const p of parents) {
+          const arr = childrenByParent.get(p) ?? [];
+          if (!arr.includes(g)) arr.push(g);
+          childrenByParent.set(p, arr);
+        }
+      }
     }
 
     const buildNode = (genre: string, ancestors: Set<string>): TreeNode => {
@@ -541,7 +555,7 @@ export function GenreManagerView({
       const nextP = { ...parentMap };
       for (const f of fusedList) {
         nextW[f] = selArr.map((g) => ({ target: g, pct: equalPct }));
-        nextP[f] = selArr[0]; // Automatically nest fused genre under first parent on the Tree!
+        nextP[f] = selArr.slice(0, 2); // Nest fused genre under its parent branches on the Tree!
       }
       setGenreWeights(nextW);
       saveGenreWeights(nextW);
@@ -639,17 +653,19 @@ export function GenreManagerView({
     return Array.from(map.values()).sort((a, b) => b.msPlayed - a.msPlayed);
   }, [branchSources, summaryByGenre]);
 
-  function renderTreeNode(node: TreeNode, depth = 0) {
+  function renderTreeNode(node: TreeNode, depth = 0, pathPrefix = '') {
+    const nodePath = pathPrefix ? `${pathPrefix}/${node.genre}` : node.genre;
     const isSel = selectedGenres.has(node.genre);
     const isActive = resolvedActiveGenre === node.genre;
     const isCollapsed = collapsedNodes.has(node.genre);
     const hasChildren = node.children.length > 0;
     const energy = node.summary?.avgEnergy ?? node.subtreeAvgEnergy;
     const weightRule = genreWeights[node.genre];
+    const parents = getGenreParents(node.genre, parentMap);
     const directArtists = node.summary?.artists.length ?? 0;
 
     return (
-      <div key={node.genre} className="space-y-1">
+      <div key={nodePath} className="space-y-1">
         <div
           onClick={() => {
             setActiveGenre(node.genre);
@@ -714,6 +730,11 @@ export function GenreManagerView({
                     Họ gốc • {node.children.length} nhánh
                   </span>
                 )}
+                {parents.length >= 2 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-purple-500/20 border border-purple-400/35 text-[9px] text-purple-200 font-semibold">
+                    ⇄ ghép {parents.join(' + ')}
+                  </span>
+                )}
                 {weightRule && weightRule.length > 0 && (
                   <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-[9px] text-emerald-200 font-bold">
                     {weightRule.map((p) => `${p.pct}% ${p.target}`).join(' + ')}
@@ -757,7 +778,7 @@ export function GenreManagerView({
 
         {hasChildren && !isCollapsed && (
           <div className="ml-4 sm:ml-6 pl-3 border-l border-white/15 space-y-1">
-            {node.children.map((ch) => renderTreeNode(ch, depth + 1))}
+            {node.children.map((ch) => renderTreeNode(ch, depth + 1, nodePath))}
           </div>
         )}
       </div>
@@ -1095,37 +1116,67 @@ export function GenreManagerView({
                       );
                     })()}
 
-                    {/* Tree Parent Selector */}
-                    <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-1.5">
-                      <label className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
-                        <GitBranch className="w-3.5 h-3.5" />
-                        Vị trí trên Cây (Nhánh cha):
-                      </label>
-                      <select
-                        value={getGenreParent(resolvedActiveGenre, parentMap) ?? ''}
-                        onChange={(e) => {
-                          const nextP = e.target.value || null;
-                          const nextMap = { ...parentMap, [resolvedActiveGenre]: nextP };
-                          setParentMap(nextMap);
-                          saveGenreParentMap(nextMap);
-                          onRefreshGenres(
-                            nextP
-                              ? `Đã đặt "${resolvedActiveGenre}" nằm dưới nhánh "${nextP}"`
+                    {/* Tree Parent Selector (supports 1 or 2 fused parents!) */}
+                    {(() => {
+                      const parents = getGenreParents(resolvedActiveGenre, parentMap);
+                      const p1 = parents[0] ?? '';
+                      const p2 = parents[1] ?? '';
+                      const saveTwoParents = (nextP1: string, nextP2: string) => {
+                        const list = Array.from(
+                          new Set([nextP1, nextP2].map((x) => x.trim()).filter((x) => x && x !== resolvedActiveGenre))
+                        );
+                        const nextVal: GenreParentValue =
+                          list.length === 0 ? null : list.length === 1 ? list[0] : list;
+                        const nextMap = { ...parentMap, [resolvedActiveGenre]: nextVal };
+                        setParentMap(nextMap);
+                        saveGenreParentMap(nextMap);
+                        onRefreshGenres(
+                          list.length >= 2
+                            ? `Đã ghép "${resolvedActiveGenre}" nằm dưới 2 nhánh "${list.join(' + ')}"`
+                            : list.length === 1
+                              ? `Đã đặt "${resolvedActiveGenre}" nằm dưới nhánh "${list[0]}"`
                               : `Đã đưa "${resolvedActiveGenre}" lên cấp Gốc (Root)`
-                          );
-                        }}
-                        className="w-full bg-black/60 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white"
-                      >
-                        <option value="">Nhánh Gốc (Root Family)</option>
-                        {allParentChoices
-                          .filter((g) => g !== resolvedActiveGenre)
-                          .map((g) => (
-                            <option key={g} value={g}>
-                              {g}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
+                        );
+                      };
+                      return (
+                        <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2">
+                          <label className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
+                            <GitBranch className="w-3.5 h-3.5" />
+                            Vị trí trên Cây (Hỗ trợ ghép 2 nhánh cha):
+                          </label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <select
+                              value={p1}
+                              onChange={(e) => saveTwoParents(e.target.value, p2)}
+                              className="w-full bg-black/60 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                            >
+                              <option value="">Nhánh 1: Gốc (Root)</option>
+                              {allParentChoices
+                                .filter((g) => g !== resolvedActiveGenre)
+                                .map((g) => (
+                                  <option key={g} value={g}>
+                                    Cha 1: {g}
+                                  </option>
+                                ))}
+                            </select>
+                            <select
+                              value={p2}
+                              onChange={(e) => saveTwoParents(p1, e.target.value)}
+                              className="w-full bg-black/60 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                            >
+                              <option value="">Nhánh 2: Không ghép</option>
+                              {allParentChoices
+                                .filter((g) => g !== resolvedActiveGenre && g !== p1)
+                                .map((g) => (
+                                  <option key={g} value={g}>
+                                    Ghép: {g}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Artists inside this genre */}
                     {activeSummary && activeSummary.artists.length > 0 && (
