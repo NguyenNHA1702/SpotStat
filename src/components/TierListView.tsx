@@ -21,7 +21,11 @@ import {
 import type { HistoryStats } from '../types/history';
 import type { SpotifyTrackItem } from '../types/recap';
 import { estimateTrackMood, formatMmSs, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
-import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
+import {
+  analyzeSingleTrackAudio,
+  getTrackAudioKey,
+  useAudioAnalysisCache,
+} from '../lib/audioWaveform';
 import {
   analyzeTrackClassificationHealth,
   CANONICAL_GENRES,
@@ -406,6 +410,10 @@ export function TierListView({
 
   useEffect(() => {
     if (subTab !== 'survey' || !activeSurveyTarget?.track?.uri) return;
+    const key = getTrackAudioKey(activeSurveyTarget.track);
+    if (!audioCache[key]) {
+      void analyzeSingleTrackAudio(activeSurveyTarget.track).catch(() => null);
+    }
     return inspectActiveSurveyOnline(activeSurveyTarget.track, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subTab, activeSurveyTarget?.track?.uri]);
@@ -3203,14 +3211,12 @@ export function TierListView({
                   .filter((g) => g !== quickConfigGenre)
                   .sort();
 
+                const topSuggestions = metadataSuggestions.slice(0, 10);
+                const shownSuggestionSet = new Set(topSuggestions.map((s) => s.genre));
+
                 const genreFilter = surveyGenreInput.trim().toLowerCase();
-                const combinedGenres = Array.from(
-                  new Set([
-                    ...metadataSuggestions.map((s) => s.genre),
-                    ...existingLibraryTags,
-                  ])
-                )
-                  .filter((g) => !curGenres.includes(g))
+                const combinedGenres = existingLibraryTags
+                  .filter((g) => !curGenres.includes(g) && (!genreFilter ? !shownSuggestionSet.has(g) : true))
                   .map((g) => {
                     const m = metaRecMap.get(g);
                     return {
@@ -3218,7 +3224,7 @@ export function TierListView({
                       rec: Boolean(m),
                       isNew: Boolean(m?.isNewToSystem ?? !existingSystemSet.has(g)),
                       reason: m?.reason ?? '',
-                      score: (m ? 1000 + m.score : 0) + (freq.get(g) ?? 0),
+                      score: freq.get(g) ?? 0,
                     };
                   })
                   .filter((x) => !genreFilter || x.g.includes(genreFilter))
@@ -3280,20 +3286,6 @@ export function TierListView({
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {health.suggestedFixTags.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onUpdateArtistGenres(keys, health.suggestedFixTags);
-                              setSurveyNotice(
-                                `Đã áp dụng chuẩn Tool [${health.suggestedFixTags.join(', ')}] (Primary: ${health.suggestedFixTags[0]})`
-                              );
-                            }}
-                            className="px-2.5 py-1 rounded-full bg-emerald-400 text-black text-[10px] font-black hover:brightness-110 cursor-pointer"
-                          >
-                            Áp dụng gợi ý Tool ({health.suggestedFixTags.slice(0, 2).join(', ')})
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -3562,12 +3554,12 @@ export function TierListView({
                       );
                     })()}
 
-                    {/* Metadata-Inferred Suggestions (highlighted New-to-System tags) */}
+                    {/* Unified Single Genre Suggestion List */}
                     <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/25 space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
                         <div className="font-bold text-emerald-300 flex items-center gap-1.5 flex-wrap">
                           <Sparkles className="w-3 h-3 shrink-0" />
-                          <span>Đề xuất từ Tool &amp; Cân tay</span>
+                          <span>Đề xuất thể loại</span>
                           <span
                             className={`px-1.5 py-0.2 rounded-full text-[9px] font-bold border ${
                               artistCalibratedCount >= 5
@@ -3576,7 +3568,7 @@ export function TierListView({
                             }`}
                           >
                             Cân tay nghệ sĩ: {artistCalibratedCount}/5 bài{' '}
-                            {artistCalibratedCount >= 5 ? '✓ Mở gợi ý theo gu' : '(chỉ hiện từ Tool)'}
+                            {artistCalibratedCount >= 5 ? '✓ Mở gợi ý theo gu' : '(chỉ từ Tool Online)'}
                           </span>
                           <span className="text-zinc-400 font-normal">
                             •{' '}
@@ -3587,25 +3579,43 @@ export function TierListView({
                                 : 'VocaDB / MusicBrainz / iTunes'}
                           </span>
                         </div>
-                        {window.spotifyBridge?.inspectTrackGenres && (
-                          <button
-                            type="button"
-                            onClick={() => inspectActiveSurveyOnline(target.track, true)}
-                            disabled={loadingLiveMetaUri === target.track.uri}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-emerald-200 font-semibold cursor-pointer disabled:opacity-50"
-                          >
-                            <RotateCcw className="w-2.5 h-2.5" />
-                            {loadingLiveMetaUri === target.track.uri ? 'Đang quét...' : 'Quét Online'}
-                          </button>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {topSuggestions.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const topTags = topSuggestions.slice(0, 3).map((s) => s.genre);
+                                const merged = Array.from(new Set([...curGenres, ...topTags]));
+                                onUpdateArtistGenres(keys, merged);
+                                setSurveyNotice(
+                                  `Đã thêm ${topTags.length} thể loại đề xuất: ${topTags.join(', ')}`
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-400 text-black text-[10px] font-black hover:brightness-110 cursor-pointer"
+                            >
+                              + Áp dụng top ({Math.min(3, topSuggestions.length)})
+                            </button>
+                          )}
+                          {window.spotifyBridge?.inspectTrackGenres && (
+                            <button
+                              type="button"
+                              onClick={() => inspectActiveSurveyOnline(target.track, true)}
+                              disabled={loadingLiveMetaUri === target.track.uri}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-emerald-200 font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              {loadingLiveMetaUri === target.track.uri ? 'Đang quét...' : 'Quét Online'}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      {metadataSuggestions.length === 0 ? (
+                      {topSuggestions.length === 0 ? (
                         <div className="text-[10px] text-zinc-400 italic">
                           Chưa có gợi ý mới ngoài các thẻ đã gắn cho nghệ sĩ này.
                         </div>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
-                          {metadataSuggestions.slice(0, 10).map((s) => (
+                          {topSuggestions.map((s) => (
                             <button
                               key={s.genre}
                               type="button"
@@ -3848,10 +3858,10 @@ export function TierListView({
                       );
                     })()}
 
-                    {/* ALL genres (metadata/recommended first, then by usage count) */}
+                    {/* Other genres in library (excluding ones already in Unified Suggestions unless filtering) */}
                     <div className="space-y-1">
                       <div className="text-[10px] text-zinc-400">
-                        Tất cả thể loại ({combinedGenres.length}) — <span className="text-amber-300">★ gợi ý</span> xếp trước, sau đó theo số nghệ sĩ đang dùng. Gõ vào ô trên để lọc.
+                        Kho thể loại khác ({combinedGenres.length}) — xếp theo số nghệ sĩ đang dùng. Gõ vào ô trên để lọc.
                       </div>
                       <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
                         {combinedGenres.map(({ g, rec, isNew }) => (
