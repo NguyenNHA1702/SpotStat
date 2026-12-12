@@ -2116,9 +2116,27 @@ export function TierListView({
 
           const target = resolvedTarget;
 
-          const pickWeightedSurveyIndices = () => {
+          // An active target with >= 1 available anchor cannot be "done" while step is still 0
+          const effectiveQualityDone =
+            surveyQualityDone && (surveyQualityStep > 0 || maxQSteps === 0);
+          const effectiveIntensityDone =
+            surveyIntensityDone && (surveyIntensityStep > 0 || maxISteps === 0);
+
+          const pickWeightedSurveyIndices = (justDone?: {
+            justRankedUri?: string;
+            justCalibratedUri?: string;
+          }) => {
             if (surveyPool.length < 2) return;
             if (targetUri) surveySeenTargetsRef.current.add(targetUri);
+
+            const isNowRanked = (x: (typeof enrichedPool)[number]) =>
+              Boolean(x.meta?.tier) ||
+              Boolean(getTrackUserMeta(x.track)?.tier) ||
+              justDone?.justRankedUri === x.track.uri;
+            const isNowCalibrated = (x: (typeof enrichedPool)[number]) =>
+              x.isCalibrated ||
+              typeof getTrackUserMeta(x.track)?.manualEnergy === 'number' ||
+              justDone?.justCalibratedUri === x.track.uri;
 
             let candidates = surveyPool.filter(
               (x) =>
@@ -2133,8 +2151,8 @@ export function TierListView({
                   (!playingTrack?.uri || x.track.uri !== playingTrack.uri || surveyPool.length <= 4)
               );
             }
-            const uncalibrated = candidates.filter((x) => !x.isCalibrated || !x.meta?.tier);
-            const calibrated = candidates.filter((x) => x.isCalibrated && Boolean(x.meta?.tier));
+            const uncalibrated = candidates.filter((x) => !isNowCalibrated(x) || !isNowRanked(x));
+            const calibrated = candidates.filter((x) => isNowCalibrated(x) && isNowRanked(x));
 
             let chosen: (typeof enrichedPool)[number];
             if (uncalibrated.length > 0 && (Math.random() < 0.8 || calibrated.length === 0)) {
@@ -2149,14 +2167,14 @@ export function TierListView({
             setQuickConfigGenre(null);
 
             const nextQAnchors = surveyPool
-              .filter((x) => x.track.uri !== chosen.track.uri && Boolean(x.meta?.tier))
+              .filter((x) => x.track.uri !== chosen.track.uri && isNowRanked(x))
               .sort(
                 (a, b) =>
                   (tierWeight(a.meta?.tier) + (a.meta?.ratingScore ?? 1000)) -
                   (tierWeight(b.meta?.tier) + (b.meta?.ratingScore ?? 1000))
               );
             const nextIAnchors = surveyPool
-              .filter((x) => x.track.uri !== chosen.track.uri && x.isCalibrated)
+              .filter((x) => x.track.uri !== chosen.track.uri && isNowCalibrated(x))
               .sort((a, b) => a.effectiveEnergy - b.effectiveEnergy);
 
             const qMidNext = nextQAnchors.length > 0 ? Math.floor((nextQAnchors.length - 1) / 2) : -1;
@@ -2202,9 +2220,9 @@ export function TierListView({
 
             if (converged) {
               setSurveyQualityDone(true);
-              if (surveyIntensityDone || maxISteps === 0) {
+              if (effectiveIntensityDone || maxISteps === 0) {
                 setSurveyNotice('Đã tìm xong biên → Chuyển sang bài mới!');
-                pickWeightedSurveyIndices();
+                pickWeightedSurveyIndices({ justRankedUri: target.track.uri });
                 return;
               }
             } else {
@@ -2245,9 +2263,9 @@ export function TierListView({
 
             if (converged) {
               setSurveyIntensityDone(true);
-              if (surveyQualityDone || maxQSteps === 0) {
+              if (effectiveQualityDone || maxQSteps === 0) {
                 setSurveyNotice('Đã tìm xong biên → Chuyển sang bài mới!');
-                pickWeightedSurveyIndices();
+                pickWeightedSurveyIndices({ justCalibratedUri: target.track.uri });
                 return;
               }
             } else {
@@ -2366,7 +2384,7 @@ export function TierListView({
                   </button>
                   <button
                     type="button"
-                    onClick={pickWeightedSurveyIndices}
+                    onClick={() => pickWeightedSurveyIndices()}
                     className="px-3.5 py-1.5 rounded-full bg-cyan-400 text-black text-xs font-black hover:brightness-110 cursor-pointer"
                   >
                     Bài ngẫu nhiên tiếp theo →
@@ -2435,7 +2453,7 @@ export function TierListView({
                     <span className="text-xs font-black uppercase tracking-wider text-amber-300">
                       1. Có HAY HƠN bài mốc này? ({surveyQualityStep}/{maxQSteps})
                     </span>
-                    {refQuality && !surveyQualityDone && (
+                    {refQuality && !effectiveQualityDone && (
                       <button
                         type="button"
                         onClick={() => {
@@ -2460,7 +2478,7 @@ export function TierListView({
                         Hãy chọn nhanh Tier <span className="text-white font-bold">S / A / B / C / D</span> ở mục 3 bên dưới rồi bấm <span className="text-white font-bold">Skip bài này</span> để tạo bài mốc đầu tiên.
                       </div>
                     </div>
-                  ) : surveyQualityDone ? (
+                  ) : effectiveQualityDone ? (
                     <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-400/30 text-xs text-emerald-200 font-bold">
                       ✓ Đã tìm xong biên bên Tier ({surveyQualityStep}/{maxQSteps})! Hoàn tất bên Mood hoặc bấm Skip để sang bài mới.
                     </div>
@@ -2541,7 +2559,7 @@ export function TierListView({
                     <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
                       2. Độ Mạnh / Cháy so với mốc này? ({surveyIntensityStep}/{maxISteps})
                     </span>
-                    {refIntensity && !surveyIntensityDone && (
+                    {refIntensity && !effectiveIntensityDone && (
                       <button
                         type="button"
                         onClick={() => {
@@ -2594,8 +2612,8 @@ export function TierListView({
                                 setSurveyCount((c) => c + 1);
                                 setSurveyIntensityDone(true);
                                 setSurveyNotice(`Đã đặt mốc Mood đầu tiên (${opt.energy}/100)!`);
-                                if (surveyQualityDone || maxQSteps === 0) {
-                                  pickWeightedSurveyIndices();
+                                if (effectiveQualityDone || maxQSteps === 0) {
+                                  pickWeightedSurveyIndices({ justCalibratedUri: target.track.uri });
                                 }
                               }}
                               className={`py-2 px-2 rounded-xl border font-bold hover:brightness-125 cursor-pointer ${opt.cls}`}
@@ -2642,8 +2660,8 @@ export function TierListView({
                                 setSurveyNotice(
                                   `Đã gán tag "${preset.tag}" & Mood ${preset.energy}/100!`
                                 );
-                                if (surveyQualityDone || maxQSteps === 0) {
-                                  pickWeightedSurveyIndices();
+                                if (effectiveQualityDone || maxQSteps === 0) {
+                                  pickWeightedSurveyIndices({ justCalibratedUri: target.track.uri });
                                 }
                               }}
                               className="px-2.5 py-1 rounded-full bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/35 text-[10px] font-bold text-purple-200 cursor-pointer"
@@ -2654,7 +2672,7 @@ export function TierListView({
                         </div>
                       </div>
                     </div>
-                  ) : surveyIntensityDone ? (
+                  ) : effectiveIntensityDone ? (
                     <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-400/30 text-xs text-emerald-200 font-bold">
                       ✓ Đã tìm xong biên Độ mạnh ({surveyIntensityStep}/{maxISteps})! Hoàn tất bên Tier hoặc bấm Skip để sang bài mới.
                     </div>
