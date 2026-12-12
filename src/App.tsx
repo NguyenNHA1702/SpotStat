@@ -92,7 +92,13 @@ import { QueueMixerModal } from './components/QueueMixerModal';
 import { TierListView } from './components/TierListView';
 import { GenreManagerView } from './components/GenreManagerView';
 import { LyricsView } from './components/LyricsView';
-import { estimateTrackMood, getSkipMetrics, getTrackTags } from './lib/mixAnalysis';
+import {
+  buildMoodCalibrationProfile,
+  estimateTrackMood,
+  getSkipMetrics,
+  getTrackTags,
+  setActiveMoodCalibration,
+} from './lib/mixAnalysis';
 import {
   analyzeSingleTrackAudio,
   getTrackAudioKey,
@@ -280,6 +286,21 @@ export function App() {
 
   // Phase 5: Theme & Custom CSS
   const [theme, setTheme] = useState<ThemeConfig>({ presetId: 'recap-pink', customCss: '' });
+
+  // Learn personal Mood calibration offsets from manually calibrated tracks and apply to the whole library
+  const moodCalibration = useMemo(() => {
+    const profile = buildMoodCalibrationProfile(
+      [...topTracks, ...likedTracks, ...playlistTracks],
+      artistGenresMap,
+      historyStats,
+      audioCache,
+      userMetaMap,
+      getTrackUserMeta,
+      getTrackAudioKey
+    );
+    setActiveMoodCalibration(profile);
+    return profile;
+  }, [topTracks, likedTracks, playlistTracks, artistGenresMap, historyStats, audioCache, userMetaMap]);
 
   // Apply Theme Presets + Custom CSS live
   useEffect(() => {
@@ -4083,12 +4104,16 @@ export function App() {
                             <div className="p-2.5 rounded-xl bg-black/35 border border-white/[0.08] space-y-2">
                               {/* Top status + toggles */}
                               <div className="flex items-center justify-between gap-1 text-[10px]">
-                                <span className="text-zinc-300 font-semibold truncate">
-                                  Mood:{' '}
-                                  <span className="text-white font-bold">{nowMood.energy}/100</span>{' '}
-                                  ({nowMood.label})
-                                  {nowMood.isManual ? ' • Khóa' : ''}
-                                </span>
+                                  <span className="text-zinc-300 font-semibold truncate">
+                                    Mood:{' '}
+                                    <span className="text-white font-bold">{nowMood.energy}/100</span>{' '}
+                                    ({nowMood.label})
+                                    {nowMood.isManual
+                                      ? ' • Khóa'
+                                      : moodCalibration && moodCalibration.sampleCount > 0
+                                        ? ` • Tự học ${moodCalibration.sampleCount} bài`
+                                        : ''}
+                                  </span>
                                 {view === 'playlist' && selectedPlaylist && (
                                   <span
                                     className={`px-1.5 py-0.5 rounded-full font-bold shrink-0 ${

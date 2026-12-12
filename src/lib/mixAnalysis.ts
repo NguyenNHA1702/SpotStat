@@ -153,16 +153,38 @@ const DEEP_CALM_KEYWORDS = [
   'piano',
   'chill',
   'singer-songwriter',
-  'soundtrack',
-  'score',
-  'orchestral',
   'sleep',
   'meditation',
   'sad',
   'chamber',
-  'instrumental',
   'downtempo',
 ];
+
+// Format/structural tags that describe instrumentation or context rather than mood intensity alone
+const FORMAT_NEUTRAL_TAGS: Record<string, number> = {
+  instrumental: 52,
+  soundtrack: 48,
+  score: 46,
+  orchestral: 46,
+};
+
+export interface MoodCalibrationProfile {
+  sampleCount: number;
+  globalShift: number;
+  tagShifts: Record<string, number>;
+  artistShifts: Record<string, number>;
+  updatedAt: number;
+}
+
+let activeMoodCalibration: MoodCalibrationProfile | null = null;
+
+export function setActiveMoodCalibration(profile: MoodCalibrationProfile | null): void {
+  activeMoodCalibration = profile;
+}
+
+export function getActiveMoodCalibration(): MoodCalibrationProfile | null {
+  return activeMoodCalibration;
+}
 
 const TITLE_HIGH_CUES = [
   'remix',
@@ -294,7 +316,12 @@ export function estimateTrackMood(
   track: SpotifyTrackItem,
   tags: string[],
   skip: SkipMetrics,
-  options?: { audio?: AudioAnalysisEntry; userMeta?: TrackUserMeta }
+  options?: {
+    audio?: AudioAnalysisEntry;
+    userMeta?: TrackUserMeta;
+    calibration?: MoodCalibrationProfile | null;
+    skipCalibration?: boolean;
+  }
 ): TrackMoodProfile {
   const audio = options?.audio;
   const userMeta = options?.userMeta;
@@ -326,6 +353,7 @@ export function estimateTrackMood(
   }
 
   const tagScores: number[] = [];
+  const formatScores: number[] = [];
 
   for (const tag of tags) {
     let score: number | null = null;
@@ -338,7 +366,7 @@ export function estimateTrackMood(
     if (score === null) {
       for (const kw of HIGH_ENERGY_KEYWORDS) {
         if (tag.includes(kw)) {
-          score = kw === 'rock' ? 72 : 76;
+          score = kw === 'rock' ? 74 : 78;
           break;
         }
       }
@@ -357,7 +385,7 @@ export function estimateTrackMood(
     if (score === null) {
       for (const kw of MELLOW_CHILL_KEYWORDS) {
         if (tag.includes(kw)) {
-          score = kw === 'indie rock' ? 46 : 39;
+          score = kw === 'indie rock' ? 48 : 39;
           break;
         }
       }
@@ -371,6 +399,13 @@ export function estimateTrackMood(
       }
     }
     if (score === null) {
+      const formatScore = FORMAT_NEUTRAL_TAGS[normalizeGenreName(tag)] ?? FORMAT_NEUTRAL_TAGS[tag];
+      if (typeof formatScore === 'number') {
+        formatScores.push(formatScore);
+        continue;
+      }
+    }
+    if (score === null) {
       const canon = getCanonicalDef(normalizeGenreName(tag));
       if (canon) score = canon.typicalEnergy;
     }
@@ -380,13 +415,13 @@ export function estimateTrackMood(
   const reasons: string[] = [];
 
   // 1) Tag baseline
-  const jitter = (hashStringUnit(track.uri || track.name) - 0.5) * 10;
+  const jitter = (hashStringUnit(track.uri || track.name) - 0.5) * 6;
   let tagBase = 50 + jitter;
   if (tagScores.length > 0) {
     const avg = tagScores.reduce((a, b) => a + b, 0) / tagScores.length;
     const maxScore = Math.max(...tagScores);
     const minScore = Math.min(...tagScores);
-    if (maxScore >= 72 && minScore >= 45) {
+    if (maxScore >= 72 && minScore >= 42) {
       tagBase = maxScore * 0.72 + avg * 0.28;
     } else if (minScore <= 35 && maxScore < 72) {
       tagBase = minScore * 0.65 + avg * 0.35;
@@ -394,36 +429,51 @@ export function estimateTrackMood(
       tagBase = avg;
     }
     reasons.push(`Tag: ${tags.slice(0, 2).join(', ')}`);
+  } else if (formatScores.length > 0) {
+    tagBase = formatScores.reduce((a, b) => a + b, 0) / formatScores.length;
+    reasons.push(`Dạng thu âm: ${tags.slice(0, 2).join(', ')}`);
   }
 
-  // 2) Real 30s Audio Waveform + Deezer Gain score (universal across all accounts)
+  // 2) Real 30s Audio Waveform + Deezer ReplayGain score (universal across all accounts)
   let audioScore: number | null = null;
   if (audio && (audio.rmsDb !== null || audio.gainDb !== null || audio.bpm !== null)) {
-    let loudScore = 54;
-    if (typeof audio.gainDb === 'number') {
-      // Deezer ReplayGain: -4 dB (very loud) -> ~90, -10 dB -> ~54, -15 dB -> ~24
-      loudScore = Math.max(18, Math.min(94, 54 + (audio.gainDb + 10) * 6));
-    } else if (typeof audio.rmsDb === 'number') {
-      // WebAudio RMS dBFS: -8 dBFS -> ~84, -14 dBFS -> ~56, -22 dBFS -> ~22
-      loudScore = Math.max(16, Math.min(92, 56 + (audio.rmsDb + 14) * 4.5));
+    // Deezer ReplayGain: negative attenuation means LOUDER master (-12 dB = loud Metal/EDM, -4 dB = soft acoustic)
+    const gainScore =
+      typeof audio.gainDb === 'number'
+        ? Math.max(16, Math.min(96, 56 + (-audio.gainDb - 7.5) * 6.5))
+        : null;
+    // WebAudio RMS dBFS measured directly on 30s preview (-8 dBFS = loud, -14 = mid, -22 = quiet)
+    const rmsScore =
+      typeof audio.rmsDb === 'number'
+        ? Math.max(16, Math.min(96, 58 + (audio.rmsDb + 14) * 4.8))
+        : null;
+
+    let loudScore = 56;
+    if (rmsScore !== null && gainScore !== null) {
+      loudScore = rmsScore * 0.55 + gainScore * 0.45;
+    } else if (rmsScore !== null) {
+      loudScore = rmsScore;
+    } else if (gainScore !== null) {
+      loudScore = gainScore;
     }
 
+    // Continuous tempo scale (slow ballads pull down, 115..195+ BPM ramps smoothly)
     let tempoAdj = 0;
     if (typeof audio.bpm === 'number') {
-      if (audio.bpm >= 145) tempoAdj = 11;
-      else if (audio.bpm >= 122) tempoAdj = 6;
-      else if (audio.bpm <= 84) tempoAdj = -10;
-      else if (audio.bpm <= 98) tempoAdj = -4;
+      if (audio.bpm >= 115) {
+        tempoAdj = Math.min(18, ((audio.bpm - 115) / 80) * 18);
+      } else if (audio.bpm < 100) {
+        tempoAdj = -Math.min(16, ((100 - audio.bpm) / 38) * 16);
+      }
     }
 
+    // Continuous waveform brightness (ZCR) & dynamic compression (Crest Factor)
     let textureAdj = 0;
     if (typeof audio.zcr === 'number') {
-      if (audio.zcr >= 0.11) textureAdj += 7;
-      else if (audio.zcr <= 0.045) textureAdj -= 7;
+      textureAdj += Math.max(-10, Math.min(12, (audio.zcr - 0.06) * 135));
     }
     if (typeof audio.crestDb === 'number') {
-      if (audio.crestDb <= 8.2) textureAdj += 4;
-      else if (audio.crestDb >= 14.5) textureAdj -= 5;
+      textureAdj += Math.max(-8, Math.min(8, (11 - audio.crestDb) * 1.4));
     }
 
     audioScore = Math.max(12, Math.min(96, loudScore + tempoAdj + textureAdj));
@@ -434,12 +484,17 @@ export function estimateTrackMood(
     reasons.push(`Sóng âm: ${parts.join(', ')}`);
   }
 
-  let energy =
-    audioScore !== null && tagScores.length > 0
-      ? audioScore * 0.58 + tagBase * 0.42
-      : audioScore !== null
-        ? audioScore
-        : tagBase;
+  let energy: number;
+  if (audioScore !== null && tagScores.length > 0) {
+    energy = audioScore * 0.68 + tagBase * 0.32;
+  } else if (audioScore !== null && formatScores.length > 0) {
+    const formatAvg = formatScores.reduce((a, b) => a + b, 0) / formatScores.length;
+    energy = audioScore * 0.84 + formatAvg * 0.16;
+  } else if (audioScore !== null) {
+    energy = audioScore * 0.85 + 54 * 0.15;
+  } else {
+    energy = tagBase;
+  }
 
   // 3) Universal musical-form cues in title/album
   const rawTitle = track.name || '';
@@ -462,7 +517,7 @@ export function estimateTrackMood(
   }
 
   if (highCueHits > 0) {
-    const boost = Math.min(20, 12 + (highCueHits - 1) * 4);
+    const boost = Math.min(18, 10 + (highCueHits - 1) * 4);
     energy += boost;
     reasons.push(`Dạng bài bùng nổ (+${boost})`);
   }
@@ -472,20 +527,68 @@ export function estimateTrackMood(
     reasons.push(`Phiên bản trầm/acoustic (-${drop})`);
   }
 
-  // 4) Listening completion & duration
+  // 4) Listening completion & duration (do not penalize long progressive rock/metal/electronic epics)
   if (skip.stat && skip.stat.plays >= 10 && track.duration_ms > 0) {
     const avgCompletion = skip.stat.msPlayed / (skip.stat.plays * track.duration_ms);
     if (avgCompletion >= 0.92 && calmCueHits === 0 && (skip.allTimePct ?? 100) < 20) {
-      energy += 4;
+      energy += 3.5;
     }
   }
 
   const durMin = (track.duration_ms || 180_000) / 60_000;
-  if (durMin < 2.5) energy += 4;
-  else if (durMin > 4.6) energy -= 5;
+  const hasIntenseGenre = tags.some((t) =>
+    EXTREME_ENERGY_KEYWORDS.some((kw) => t.includes(kw)) ||
+    HIGH_ENERGY_KEYWORDS.some((kw) => t.includes(kw))
+  );
+  if (durMin < 2.5) energy += 3.5;
+  else if (durMin > 5.0 && energy < 62 && !hasIntenseGenre) energy -= 4;
 
   if (typeof track.popularity === 'number' && track.popularity > 0) {
-    energy += ((track.popularity - 50) / 50) * 3;
+    energy += ((track.popularity - 50) / 50) * 2.5;
+  }
+
+  // 5) Automatic Personal Calibration learned from user's manually rated tracks
+  if (!options?.skipCalibration) {
+    const calibration =
+      options?.calibration !== undefined ? options.calibration : activeMoodCalibration;
+    if (calibration && calibration.sampleCount > 0) {
+      const tagShiftVals: number[] = [];
+      for (const rawTag of tags) {
+        const key = normalizeGenreName(rawTag) || rawTag.trim().toLowerCase();
+        const s = calibration.tagShifts[key];
+        if (typeof s === 'number') tagShiftVals.push(s);
+        if (tagShiftVals.length >= 3) break;
+      }
+      const tagShift =
+        tagShiftVals.length > 0
+          ? tagShiftVals.reduce((a, b) => a + b, 0) / tagShiftVals.length
+          : 0;
+
+      const artistShiftVals: number[] = [];
+      for (const a of track.artists ?? []) {
+        const k = a.name.trim().toLowerCase();
+        const s = calibration.artistShifts[k];
+        if (typeof s === 'number') artistShiftVals.push(s);
+      }
+      const artistShift =
+        artistShiftVals.length > 0
+          ? artistShiftVals.reduce((a, b) => a + b, 0) / artistShiftVals.length
+          : 0;
+
+      const totalShift = Math.max(
+        -22,
+        Math.min(22, calibration.globalShift + tagShift * 0.65 + artistShift * 0.75)
+      );
+      if (Math.abs(totalShift) >= 0.4) {
+        energy += totalShift;
+      }
+      if (Math.abs(totalShift) >= 1.5) {
+        const roundedShift = Math.round(totalShift * 10) / 10;
+        reasons.push(
+          `Tự học từ ${calibration.sampleCount} bài đã cân (${roundedShift > 0 ? `+${roundedShift}` : roundedShift})`
+        );
+      }
+    }
   }
 
   energy = Math.max(0, Math.min(100, Math.round(energy * 10) / 10));
@@ -509,6 +612,105 @@ export function estimateTrackMood(
     bpm: audio?.bpm ?? null,
     gainDb: audio?.gainDb ?? null,
     rmsDb: audio?.rmsDb ?? null,
+  };
+}
+
+export function buildMoodCalibrationProfile(
+  tracks: SpotifyTrackItem[],
+  artistGenresMap: Record<string, string[]>,
+  historyStats: HistoryStats | null | undefined,
+  audioCache: Record<string, AudioAnalysisEntry>,
+  userMetaMap: Record<string, TrackUserMeta>,
+  getTrackUserMetaFn: (t: SpotifyTrackItem, m: Record<string, TrackUserMeta>) => TrackUserMeta | undefined,
+  getTrackAudioKeyFn: (t: SpotifyTrackItem) => string
+): MoodCalibrationProfile | null {
+  const samples: Array<{
+    diff: number;
+    weight: number;
+    tags: string[];
+    artists: string[];
+  }> = [];
+  const seen = new Set<string>();
+
+  for (const track of tracks) {
+    if (!track?.uri || seen.has(track.uri)) continue;
+    seen.add(track.uri);
+    const meta = getTrackUserMetaFn(track, userMetaMap);
+    if (!meta?.manualMood && typeof meta?.manualEnergy !== 'number') continue;
+
+    const target =
+      typeof meta.manualEnergy === 'number'
+        ? Math.max(0, Math.min(100, meta.manualEnergy))
+        : meta.manualMood === 'peak'
+          ? 84
+          : meta.manualMood === 'chill'
+            ? 28
+            : 54;
+    const weight = typeof meta.manualEnergy === 'number' ? 1.0 : 0.55;
+    const tags = getTrackTags(track, artistGenresMap, meta);
+    const raw = estimateTrackMood(track, tags, getSkipMetrics(track, historyStats), {
+      audio: audioCache[getTrackAudioKeyFn(track)],
+      skipCalibration: true,
+    });
+    const diff = Math.max(-35, Math.min(35, target - raw.energy));
+    samples.push({
+      diff,
+      weight,
+      tags: Array.from(new Set(tags.map((t) => normalizeGenreName(t) || t.trim().toLowerCase()).filter(Boolean))),
+      artists: (track.artists ?? []).map((a) => a.name.trim().toLowerCase()).filter(Boolean),
+    });
+  }
+
+  if (samples.length === 0) return null;
+
+  let totalWeight = 0;
+  let weightedDiffSum = 0;
+  for (const s of samples) {
+    totalWeight += s.weight;
+    weightedDiffSum += s.diff * s.weight;
+  }
+  // Shrunk global offset so 1-2 tracks don't skew the whole library
+  const rawGlobal = totalWeight > 0 ? weightedDiffSum / totalWeight : 0;
+  const globalShift = Math.max(-12, Math.min(12, rawGlobal * (totalWeight / (totalWeight + 8))));
+
+  const tagAcc = new Map<string, { sum: number; weight: number }>();
+  const artistAcc = new Map<string, { sum: number; weight: number }>();
+  for (const s of samples) {
+    const residual = s.diff - globalShift;
+    for (const tag of s.tags) {
+      const prev = tagAcc.get(tag) ?? { sum: 0, weight: 0 };
+      prev.sum += residual * s.weight;
+      prev.weight += s.weight;
+      tagAcc.set(tag, prev);
+    }
+    for (const artist of s.artists) {
+      const prev = artistAcc.get(artist) ?? { sum: 0, weight: 0 };
+      prev.sum += residual * s.weight;
+      prev.weight += s.weight;
+      artistAcc.set(artist, prev);
+    }
+  }
+
+  const tagShifts: Record<string, number> = {};
+  for (const [tag, { sum, weight }] of tagAcc.entries()) {
+    const shrunk = (sum / weight) * (weight / (weight + 3));
+    const clamped = Math.max(-16, Math.min(16, Math.round(shrunk * 100) / 100));
+    if (Math.abs(clamped) >= 0.4) tagShifts[tag] = clamped;
+  }
+
+  const artistShifts: Record<string, number> = {};
+  for (const [artist, { sum, weight }] of artistAcc.entries()) {
+    const shrunk = (sum / weight) * (weight / (weight + 2.5));
+    const clamped = Math.max(-18, Math.min(18, Math.round(shrunk * 100) / 100));
+    if (Math.abs(clamped) >= 0.4) artistShifts[artist] = clamped;
+  }
+
+  return {
+    sampleCount: samples.length,
+    globalShift: Math.round(globalShift * 100) / 100,
+    tagShifts,
+    artistShifts,
+    updatedAt: Date.now(),
   };
 }
 
