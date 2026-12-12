@@ -23,15 +23,23 @@ import type { SpotifyTrackItem } from '../types/recap';
 import { estimateTrackMood, formatMmSs, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
 import { getTrackAudioKey, useAudioAnalysisCache } from '../lib/audioWaveform';
 import {
+  analyzeTrackClassificationHealth,
   CANONICAL_GENRES,
   getGenreParents,
+  isGenreMetaKey,
   loadGenreParentMap,
   normalizeGenreName,
   saveGenreParentMap,
   suggestTrackGenresFromMetadata,
   type GenreParentValue,
 } from '../lib/genreOntology';
-import { loadGenreWeights, saveGenreWeights } from '../lib/spotifyApi';
+import {
+  loadArtistGenreWeights,
+  loadGenreWeights,
+  saveArtistGenreWeightOverride,
+  saveGenreWeights,
+  type GenreWeightPart,
+} from '../lib/spotifyApi';
 import {
   applyPairwisePreference,
   applyRelativeEnergyComparison,
@@ -237,6 +245,11 @@ export function TierListView({
   const [surveyIntensityDone, setSurveyIntensityDone] = useState(false);
   const [surveyNotice, setSurveyNotice] = useState<string | null>(null);
   const [surveyGenreInput, setSurveyGenreInput] = useState('');
+  const [surveyFocusVerify, setSurveyFocusVerify] = useState(false);
+  const [showArtistPctEditor, setShowArtistPctEditor] = useState(false);
+  const [artistWeightsState, setArtistWeightsState] = useState<Record<string, GenreWeightPart[]>>(
+    () => loadArtistGenreWeights()
+  );
   const [quickConfigGenre, setQuickConfigGenre] = useState<string | null>(null);
   const [genreParentMap, setGenreParentMap] = useState<Record<string, GenreParentValue>>(() =>
     loadGenreParentMap()
@@ -1622,7 +1635,7 @@ export function TierListView({
           const allLibraryGenres = Array.from(
             new Set(
               Object.entries(artistGenresMap)
-                .filter(([k]) => k !== '__genre_weights__')
+                .filter(([k]) => !isGenreMetaKey(k))
                 .flatMap(([, arr]) => (arr ?? []).map((g) => g.trim().toLowerCase()).filter(Boolean))
             )
           ).sort();
@@ -2063,6 +2076,20 @@ export function TierListView({
           const surveyPool = enrichedPool;
           const pickFrom = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
 
+          const suspectSet = new Set<string>();
+          for (const x of surveyPool) {
+            const h = analyzeTrackClassificationHealth(x.track, artistGenresMap, {
+              energy: x.effectiveEnergy,
+              isCalibrated: x.isCalibrated,
+              bpm: x.mood.bpm,
+              genreVerify: x.meta?.genreVerify,
+              onlineSignals: liveMetadataByUri[x.track.uri]?.signals,
+            });
+            if (h.status === 'uncertain' || h.status === 'warning') {
+              suspectSet.add(x.track.uri);
+            }
+          }
+
           const resolvedTarget =
             (surveyTargetUri ? trackByUri.get(surveyTargetUri) : undefined) ??
             surveyPool.find((x) => x.track.uri !== playingTrack?.uri) ??
@@ -2141,10 +2168,19 @@ export function TierListView({
             let candidates = surveyPool.filter(
               (x) =>
                 !surveySeenTargetsRef.current.has(x.track.uri) &&
+                (!surveyFocusVerify || suspectSet.has(x.track.uri)) &&
                 (!playingTrack?.uri || x.track.uri !== playingTrack.uri || surveyPool.length <= 4)
             );
             if (candidates.length === 0) {
               surveySeenTargetsRef.current.clear();
+              candidates = surveyPool.filter(
+                (x) =>
+                  x.track.uri !== targetUri &&
+                  (!surveyFocusVerify || suspectSet.has(x.track.uri)) &&
+                  (!playingTrack?.uri || x.track.uri !== playingTrack.uri || surveyPool.length <= 4)
+              );
+            }
+            if (candidates.length === 0) {
               candidates = surveyPool.filter(
                 (x) =>
                   x.track.uri !== targetUri &&
@@ -2360,6 +2396,18 @@ export function TierListView({
                         </button>
                       ))}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setSurveyFocusVerify((v) => !v)}
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                        surveyFocusVerify
+                          ? 'bg-amber-400 text-black border-amber-300'
+                          : 'bg-amber-500/10 border-amber-400/35 text-amber-200 hover:bg-amber-500/20'
+                      }`}
+                      title="Chỉ lọc ra các bài đang thiếu tag, nghi ngờ, hoặc bị lệch giữa Tag và BPM/Tool để rà soát"
+                    >
+                      {surveyFocusVerify ? '✓ Đang lọc bài Cần kiểm tra' : `⚠️ Cần kiểm tra (${suspectSet.size})`}
+                    </button>
                   </h3>
                   <p className="text-xs text-zinc-400">
                     7 mức độ chấm chi tiết hơn trên từng mốc (tìm biên nhị phân tới tối đa {surveyMaxSteps} vòng). Nếu chưa có bài mốc nào, xếp nhanh bên dưới hoặc Skip!
@@ -2806,7 +2854,7 @@ export function TierListView({
 
                 const freq = new Map<string, number>();
                 Object.entries(artistGenresMap).forEach(([k, arr]) => {
-                  if (k === '__genre_weights__') return;
+                  if (isGenreMetaKey(k)) return;
                   (arr ?? []).forEach((g) => {
                     const gl = g.trim().toLowerCase();
                     if (gl) freq.set(gl, (freq.get(gl) ?? 0) + 1);
@@ -2913,12 +2961,108 @@ export function TierListView({
                   }
                 };
 
+                const health = analyzeTrackClassificationHealth(target.track, artistGenresMap, {
+                  energy: target.effectiveEnergy,
+                  isCalibrated: target.isCalibrated,
+                  bpm: target.mood.bpm,
+                  genreVerify: target.meta?.genreVerify,
+                  onlineSignals: liveInfo?.signals,
+                });
+
+                const artistKey = primary?.name?.trim().toLowerCase() ?? '';
+                const customArtistParts =
+                  (artistKey ? artistWeightsState[artistKey] : undefined) ?? null;
+
                 return (
                   <div className="p-3.5 rounded-2xl bg-black/30 border border-purple-400/25 space-y-2.5 text-xs">
+                    {/* Classification Confidence / Doubt Check Bar */}
+                    <div
+                      className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                        health.status === 'verified'
+                          ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                          : health.status === 'uncertain' || health.status === 'warning'
+                            ? 'bg-amber-500/10 border-amber-400/40 text-amber-100'
+                            : 'bg-white/[0.04] border-white/10 text-zinc-300'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="font-bold flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            {health.status === 'verified'
+                              ? '✓ Đã xác nhận phân loại đúng'
+                              : health.status === 'uncertain'
+                                ? '? Đánh dấu Chưa chắc / Cần xem lại'
+                                : health.status === 'warning'
+                                  ? '⚠️ Nghi ngờ lệch phân loại thể loại'
+                                  : '✓ Tag khớp với bài hát & dữ liệu hiện có'}
+                          </span>
+                        </div>
+                        {health.reasons.length > 0 && (
+                          <div className="text-[10px] opacity-90">{health.reasons.join(' • ')}</div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {health.suggestedFixTags.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateArtistGenres(keys, health.suggestedFixTags);
+                              setSurveyNotice(
+                                `Đã áp dụng chuẩn Tool [${health.suggestedFixTags.join(', ')}] (Primary: ${health.suggestedFixTags[0]})`
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-full bg-emerald-400 text-black text-[10px] font-black hover:brightness-110 cursor-pointer"
+                          >
+                            Áp dụng gợi ý Tool ({health.suggestedFixTags.slice(0, 2).join(', ')})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            saveTrackUserMeta(target.track, {
+                              genreVerify: health.status === 'verified' ? null : 'verified',
+                            });
+                            setSurveyNotice(
+                              health.status === 'verified'
+                                ? 'Đã bỏ trạng thái xác nhận'
+                                : 'Đã chốt phân loại Đúng ✓'
+                            );
+                          }}
+                          className={`px-2 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${
+                            health.status === 'verified'
+                              ? 'bg-emerald-400 text-black border-emerald-300'
+                              : 'bg-white/10 border-white/15 text-emerald-200 hover:bg-emerald-500/20'
+                          }`}
+                        >
+                          ✓ Đúng rồi
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            saveTrackUserMeta(target.track, {
+                              genreVerify: health.status === 'uncertain' ? null : 'uncertain',
+                            });
+                            setSurveyNotice(
+                              health.status === 'uncertain'
+                                ? 'Đã bỏ cờ Nghi ngờ'
+                                : 'Đã đánh dấu Chưa chắc (?) để lọc xem lại sau'
+                            );
+                          }}
+                          className={`px-2 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${
+                            health.status === 'uncertain'
+                              ? 'bg-amber-400 text-black border-amber-300'
+                              : 'bg-white/10 border-white/15 text-amber-200 hover:bg-amber-500/20'
+                          }`}
+                        >
+                          ? Chưa chắc
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-purple-300 font-bold">
-                          4. Thể loại &amp; Nhánh (Metadata + Đồng bộ Race):
+                          4. Thể loại &amp; Nhánh (★ Chính 60% / Phụ 40% • Đồng bộ Race):
                         </span>
                         {target.isCalibrated && (
                           <button
@@ -2962,44 +3106,164 @@ export function TierListView({
                       </form>
                     </div>
 
-                    {/* Current Genres (with quick Branch Config button on each pill) */}
+                    {/* Current Genres (Tag #1 = ★ Primary 60%, click ★ on any tag to make Primary + optional % sliders) */}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[10px] text-zinc-400">Hiện tại:</span>
                       {curGenres.length === 0 ? (
                         <span className="text-[10px] text-zinc-500 italic">Chưa có</span>
                       ) : (
-                        curGenres.map((g) => (
-                          <span
-                            key={g}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/25 border border-purple-400/45 text-[10px] text-purple-100 font-semibold"
-                          >
-                            {g}
+                        <>
+                          {curGenres.map((g, gIdx) => {
+                            const isPrimary = gIdx === 0;
+                            const pctPart = customArtistParts?.find((p) => p.target === g);
+                            const autoPct =
+                              curGenres.length === 1
+                                ? 100
+                                : isPrimary
+                                  ? 60
+                                  : Math.round(40 / (curGenres.length - 1));
+                            return (
+                              <span
+                                key={g}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                                  isPrimary
+                                    ? 'bg-amber-400/20 border-amber-300/60 text-amber-100'
+                                    : 'bg-purple-500/25 border-purple-400/45 text-purple-100'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!isPrimary) {
+                                      onUpdateArtistGenres(keys, [
+                                        g,
+                                        ...curGenres.filter((x) => x !== g),
+                                      ]);
+                                      setSurveyNotice(`Đã đặt "${g}" làm Thể loại Chính (Primary ★ 60%)`);
+                                    }
+                                  }}
+                                  title={
+                                    isPrimary
+                                      ? 'Thể loại Chính (Primary #1)'
+                                      : 'Bấm ★ để đẩy lên làm Thể loại Chính'
+                                  }
+                                  className={`cursor-pointer ${
+                                    isPrimary
+                                      ? 'text-amber-300'
+                                      : 'text-zinc-400 hover:text-amber-300'
+                                  }`}
+                                >
+                                  ★
+                                </button>
+                                <span>{g}</span>
+                                <span className="text-[9px] opacity-75 font-mono">
+                                  {pctPart ? `${pctPart.pct}%` : `${autoPct}%`}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setQuickConfigGenre((prev) => (prev === g ? null : g))
+                                  }
+                                  className="hover:text-cyan-300 cursor-pointer"
+                                  title="Cấu hình nhánh cha & tỉ lệ % cho thể loại này"
+                                >
+                                  <GitBranch className="w-2.5 h-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateArtistGenres(
+                                      keys,
+                                      curGenres.filter((x) => x !== g)
+                                    )
+                                  }
+                                  className="hover:text-rose-300 cursor-pointer"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                          {curGenres.length >= 2 && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setQuickConfigGenre((prev) => (prev === g ? null : g))
-                              }
-                              className="hover:text-cyan-300 cursor-pointer"
-                              title="Cấu hình nhánh cha & tỉ lệ % cho thể loại này"
+                              onClick={() => setShowArtistPctEditor((v) => !v)}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                                customArtistParts || showArtistPctEditor
+                                  ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                                  : 'bg-white/5 border-white/15 text-zinc-300 hover:bg-white/15'
+                              }`}
                             >
-                              <GitBranch className="w-2.5 h-2.5" />
+                              {customArtistParts ? '✎ Đang chia % riêng' : '⚙ Chỉnh % cho nghệ sĩ này'}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateArtistGenres(
-                                  keys,
-                                  curGenres.filter((x) => x !== g)
-                                )
-                              }
-                              className="hover:text-rose-300 cursor-pointer"
-                            >
-                              <X className="w-2.5 h-2.5" />
-                            </button>
-                          </span>
-                        ))
+                          )}
+                        </>
                       )}
                     </div>
+
+                    {/* Inline Per-Artist Custom % Editor */}
+                    {showArtistPctEditor && curGenres.length >= 2 && artistKey && (() => {
+                      const activeParts: GenreWeightPart[] = curGenres.map((g, idx) => {
+                        const hit = customArtistParts?.find((p) => p.target === g);
+                        if (hit) return hit;
+                        return {
+                          target: g,
+                          pct: idx === 0 ? 60 : Math.round(40 / (curGenres.length - 1)),
+                        };
+                      });
+                      const total = activeParts.reduce((s, p) => s + p.pct, 0) || 1;
+                      return (
+                        <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/30 space-y-2 text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-emerald-200">
+                              Tỉ lệ % riêng cho {primary?.name} (Bar Chart Race &amp; Screen Time):
+                            </span>
+                            {customArtistParts && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  saveArtistGenreWeightOverride(keys, []);
+                                  setArtistWeightsState(loadArtistGenreWeights());
+                                  onUpdateArtistGenres(keys, curGenres);
+                                  setSurveyNotice('Đã đưa về mặc định Primary 60% / Phụ 40%');
+                                }}
+                                className="text-[10px] text-zinc-400 hover:text-rose-300 underline cursor-pointer"
+                              >
+                                Về mặc định 60/40
+                              </button>
+                            )}
+                          </div>
+                          {activeParts.map((part, idx) => (
+                            <div key={part.target} className="flex items-center gap-2">
+                              <span className="w-28 truncate font-semibold text-white">
+                                {idx === 0 ? '★ ' : ''}
+                                {part.target}
+                              </span>
+                              <input
+                                type="range"
+                                min={5}
+                                max={95}
+                                step={5}
+                                value={part.pct}
+                                onChange={(e) => {
+                                  const v = Number(e.target.value);
+                                  const updated = activeParts.map((x, i) =>
+                                    i === idx ? { ...x, pct: v } : x
+                                  );
+                                  saveArtistGenreWeightOverride(keys, updated);
+                                  setArtistWeightsState(loadArtistGenreWeights());
+                                  onUpdateArtistGenres(keys, curGenres);
+                                }}
+                                className="flex-1 accent-emerald-400 cursor-pointer"
+                              />
+                              <span className="w-16 text-right font-mono text-emerald-300 font-bold">
+                                {Math.round((part.pct / total) * 100)}%
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
 
                     {/* Metadata-Inferred Suggestions (highlighted New-to-System tags) */}
                     <div className="p-2.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-400/25 space-y-1.5">

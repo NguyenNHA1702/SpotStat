@@ -732,7 +732,7 @@ async function lookupMusicBrainzArtistInfo(
 }
 
 async function lookupItunesArtistGenre(artistName: string): Promise<string[]> {
-  const genres = new Set<string>();
+  let itunesTag: string | null = null;
   try {
     const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
       artistName
@@ -745,17 +745,25 @@ async function lookupItunesArtistGenre(artistName: string): Promise<string[]> {
       const raw = json.results?.[0]?.primaryGenreName?.trim();
       if (raw) {
         const norm = normalizeFetchedGenre(raw);
-        if (norm && norm !== 'music') genres.add(norm);
+        if (norm && norm !== 'music') itunesTag = norm;
       }
     }
   } catch {
     // Fall through to MusicBrainz enrichment
   }
 
-  // Enrich with granular community tags + country from MusicBrainz if missing or too coarse
-  if (genres.size === 0 || genres.has('pop') || genres.has('alternative') || genres.has('rock')) {
+  // Always check MusicBrainz when iTunes is missing or returns an overly broad catalog tag (e.g. "ambient", "pop", "electronic")
+  const coarseSet = new Set(['pop', 'alternative', 'rock', 'ambient', 'electronic', 'edm', 'soundtrack']);
+  const genres = new Set<string>();
+  if (!itunesTag || coarseSet.has(itunesTag)) {
     const mb = await lookupMusicBrainzArtistInfo(artistName);
     for (const g of mb.tags) genres.add(g);
+    // Keep iTunes label only if MusicBrainz found nothing OR itunesTag wasn't misleadingly 'ambient'
+    if (itunesTag && (mb.tags.length === 0 || itunesTag !== 'ambient')) {
+      genres.add(itunesTag);
+    }
+  } else if (itunesTag) {
+    genres.add(itunesTag);
   }
   return Array.from(genres).slice(0, 4);
 }

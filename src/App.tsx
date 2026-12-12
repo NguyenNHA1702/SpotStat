@@ -4309,7 +4309,8 @@ export function App() {
                                       (primary?.id ? artistGenresMap[primary.id] : undefined) ??
                                       [];
                                     const freq = new Map<string, number>();
-                                    Object.values(artistGenresMap).forEach((arr) => {
+                                    Object.entries(artistGenresMap).forEach(([k, arr]) => {
+                                      if (k.startsWith('__')) return;
                                       (arr ?? []).forEach((g) => {
                                         const gl = g.trim().toLowerCase();
                                         if (gl) freq.set(gl, (freq.get(gl) ?? 0) + 1);
@@ -4324,13 +4325,37 @@ export function App() {
                                       <div className="space-y-1.5">
                                         <div className="flex flex-wrap items-center gap-1">
                                           <span className="text-[9px] text-purple-300 font-bold">
-                                            Thể loại (Race):
+                                            Thể loại (Race ★60/40):
                                           </span>
-                                          {curG.map((g) => (
+                                          {curG.map((g, gIdx) => (
                                             <span
                                               key={g}
-                                              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-purple-500/20 text-purple-200 text-[9px]"
+                                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] ${
+                                                gIdx === 0
+                                                  ? 'bg-amber-400/20 text-amber-200 font-bold'
+                                                  : 'bg-purple-500/20 text-purple-200'
+                                              }`}
                                             >
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  if (gIdx !== 0) {
+                                                    saveArtistGenresOverride(keys, [
+                                                      g,
+                                                      ...curG.filter((x) => x !== g),
+                                                    ]);
+                                                    setArtistGenresMap(loadCachedArtistGenres());
+                                                  }
+                                                }}
+                                                title={
+                                                  gIdx === 0
+                                                    ? 'Primary #1 (60%)'
+                                                    : 'Đặt làm Primary #1'
+                                                }
+                                                className="hover:text-amber-300 cursor-pointer"
+                                              >
+                                                ★
+                                              </button>
                                               {g}
                                               <button
                                                 type="button"

@@ -30,14 +30,18 @@ import {
   getCanonicalDef,
   getGenreParent,
   getGenreParents,
+  isGenreMetaKey,
   loadGenreParentMap,
   normalizeGenreName,
   saveGenreParentMap,
   type GenreParentValue,
 } from '../lib/genreOntology';
 import {
+  loadGenreAllocationMode,
   loadGenreWeights,
+  saveGenreAllocationMode,
   saveGenreWeights,
+  type GenreAllocationMode,
   type GenreWeightPart,
 } from '../lib/spotifyApi';
 
@@ -108,6 +112,7 @@ export function GenreManagerView({
   const [viewMode, setViewMode] = useState<'tree' | 'grid'>('tree');
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<'artists' | 'minutes' | 'mood' | 'name'>('minutes');
+  const [allocMode, setAllocMode] = useState<GenreAllocationMode>(() => loadGenreAllocationMode());
   const [selectedGenres, setSelectedGenres] = useState<Set<string>>(new Set());
   const [activeGenre, setActiveGenre] = useState<string>('');
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(new Set());
@@ -207,7 +212,7 @@ export function GenreManagerView({
     }
     for (const [rawKey, gs] of Object.entries(artistGenresMap)) {
       const k = rawKey.toLowerCase();
-      if (k === '__genre_weights__' || topById.has(k)) continue;
+      if (isGenreMetaKey(k) || topById.has(k)) continue;
       if (!map.has(k)) {
         map.set(k, {
           key: k,
@@ -428,7 +433,7 @@ export function GenreManagerView({
     const updates: Record<string, string[]> = {};
     let changedArtists = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
-      if (key === '__genre_weights__') continue;
+      if (isGenreMetaKey(key)) continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
       const next = Array.from(new Set(clean.map((g) => normalizeGenreName(g)).filter(Boolean)));
       if (JSON.stringify(clean) !== JSON.stringify(next)) {
@@ -509,7 +514,7 @@ export function GenreManagerView({
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
-      if (key === '__genre_weights__') continue;
+      if (isGenreMetaKey(key)) continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
       if (clean.some((g) => sources.has(g))) {
         const base = mergeKeepOriginals ? clean : clean.filter((g) => !sources.has(g));
@@ -537,7 +542,7 @@ export function GenreManagerView({
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
-      if (key === '__genre_weights__') continue;
+      if (isGenreMetaKey(key)) continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
       const matches =
         fuseLogic === 'and'
@@ -590,7 +595,7 @@ export function GenreManagerView({
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
-      if (key === '__genre_weights__') continue;
+      if (isGenreMetaKey(key)) continue;
       const kl = key.toLowerCase();
       if (!branchSelectedArtists.has(kl)) continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
@@ -624,7 +629,7 @@ export function GenreManagerView({
     const updates: Record<string, string[]> = {};
     let count = 0;
     for (const [key, gs] of Object.entries(artistGenresMap)) {
-      if (key === '__genre_weights__') continue;
+      if (isGenreMetaKey(key)) continue;
       const clean = (gs ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
       if (clean.includes(genreToDelete)) {
         updates[key] = clean.filter((g) => g !== genreToDelete);
@@ -844,6 +849,32 @@ export function GenreManagerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 bg-black/35 p-1 rounded-full border border-white/10 text-[10px]">
+            <span className="text-zinc-400 px-1.5 font-semibold">Race:</span>
+            {(
+              [
+                { id: 'primary_60_40', label: '★ Chính 60% + Phụ 40%' },
+                { id: 'primary_100', label: '★ Chỉ Chính 100%' },
+                { id: 'equal', label: 'Chia đều 1/N' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  setAllocMode(m.id);
+                  saveGenreAllocationMode(m.id);
+                  onRefreshGenres(`Đã đổi chế độ chia thể loại Race: ${m.label}`);
+                }}
+                className={`px-2 py-0.5 rounded-full font-bold cursor-pointer ${
+                  allocMode === m.id ? 'bg-amber-400 text-black' : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
           <div className="flex items-center gap-1 bg-black/35 p-1 rounded-full text-[11px]">
             {(
               [

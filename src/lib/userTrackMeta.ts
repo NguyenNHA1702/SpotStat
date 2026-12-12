@@ -3,6 +3,7 @@ import type { SpotifyTrackItem } from '../types/recap';
 
 export type ManualMoodBucket = 'peak' | 'mid' | 'chill';
 export type TrackTier = 'S' | 'A' | 'B' | 'C' | 'D';
+export type GenreVerifyStatus = 'verified' | 'uncertain';
 
 export interface TrackUserMeta {
   customTags: string[];
@@ -11,6 +12,7 @@ export interface TrackUserMeta {
   tier?: TrackTier | null;
   stars?: number | null; // 1..5
   ratingScore?: number | null; // Elo-style pairwise preference score (default 1000)
+  genreVerify?: GenreVerifyStatus | null; // User verdict: confirmed correct or needs review
   updatedAt: number;
 }
 
@@ -67,6 +69,8 @@ export function saveTrackUserMeta(
     stars: update.stars !== undefined ? update.stars : prev.stars ?? null,
     ratingScore:
       update.ratingScore !== undefined ? update.ratingScore : prev.ratingScore ?? null,
+    genreVerify:
+      update.genreVerify !== undefined ? update.genreVerify : prev.genreVerify ?? null,
     updatedAt: Date.now(),
   };
 
@@ -76,7 +80,8 @@ export function saveTrackUserMeta(
     nextEntry.manualEnergy === null &&
     !nextEntry.tier &&
     !nextEntry.stars &&
-    nextEntry.ratingScore === null
+    nextEntry.ratingScore === null &&
+    !nextEntry.genreVerify
   ) {
     delete all[key];
   } else {
@@ -108,6 +113,7 @@ export function resetTrackUserMeta(options: {
       tier: options.tier ? null : entry.tier ?? null,
       stars: options.tier ? null : entry.stars ?? null,
       ratingScore: options.tier ? null : entry.ratingScore ?? null,
+      genreVerify: options.tags ? null : entry.genreVerify ?? null,
       updatedAt: Date.now(),
     };
     const isEmpty =
@@ -116,7 +122,8 @@ export function resetTrackUserMeta(options: {
       updated.manualEnergy === null &&
       !updated.tier &&
       !updated.stars &&
-      updated.ratingScore === null;
+      updated.ratingScore === null &&
+      !updated.genreVerify;
     if (!isEmpty) {
       next[key] = updated;
     }

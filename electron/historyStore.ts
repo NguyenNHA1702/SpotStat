@@ -899,31 +899,12 @@ export function computeRaceData(
       gMap = new Map();
       monthlyGenres.set(period, gMap);
     }
-    const seenGenres = new Set<string>();
-    const weightsMap = parseGenreWeights(artistGenresMap);
-    for (const a of artists) {
-      const gs = artistGenresMap[a.toLowerCase()] ?? [];
-      for (const g of gs) {
-        const gKey = g.toLowerCase();
-        if (!seenGenres.has(gKey)) {
-          seenGenres.add(gKey);
-          const comps = weightsMap.get(gKey);
-          if (comps && comps.length > 0) {
-            for (const c of comps) {
-              const ck = c.target.toLowerCase();
-              const prevG = gMap.get(ck) ?? { displayName: c.target, ms: 0, plays: 0 };
-              prevG.ms += r.msPlayed * c.ratio;
-              prevG.plays += c.ratio;
-              gMap.set(ck, prevG);
-            }
-          } else {
-            const prevG = gMap.get(gKey) ?? { displayName: g, ms: 0, plays: 0 };
-            prevG.ms += r.msPlayed;
-            prevG.plays += 1;
-            gMap.set(gKey, prevG);
-          }
-        }
-      }
+    const shares = resolveArtistGenreShares(artists, artistGenresMap);
+    for (const sh of shares) {
+      const prevG = gMap.get(sh.key) ?? { displayName: sh.displayName, ms: 0, plays: 0 };
+      prevG.ms += r.msPlayed * sh.ratio;
+      prevG.plays += sh.ratio;
+      gMap.set(sh.key, prevG);
     }
   }
 
@@ -1316,13 +1297,12 @@ function splitArtistNames(artistName: string): string[] {
   return parts.length > 0 ? parts : ['Unknown Artist'];
 }
 
-function parseGenreWeights(
-  artistGenresMap: Record<string, string[]>
+function parseEncodedWeightRules(
+  rules: string[] | undefined
 ): Map<string, Array<{ target: string; ratio: number }>> {
   const map = new Map<string, Array<{ target: string; ratio: number }>>();
-  const encoded = artistGenresMap['__genre_weights__'];
-  if (!Array.isArray(encoded)) return map;
-  for (const ruleStr of encoded) {
+  if (!Array.isArray(rules)) return map;
+  for (const ruleStr of rules) {
     const eqIdx = ruleStr.indexOf('=');
     if (eqIdx <= 0) continue;
     const src = ruleStr.slice(0, eqIdx).trim().toLowerCase();
@@ -1349,35 +1329,105 @@ function parseGenreWeights(
   return map;
 }
 
+/**
+ * Resolves exact normalized genre share ratios summing to 1.0 per play,
+ * respecting per-artist custom % rules ('__artist_weights__'), allocation mode
+ * ('primary_60_40' default: #1 tag 60% + remaining 40%, 'primary_100', 'equal'),
+ * and genre-level % compositions ('__genre_weights__').
+ */
+function resolveArtistGenreShares(
+  artists: string[],
+  artistGenresMap: Record<string, string[]>
+): Array<{ key: string; displayName: string; ratio: number }> {
+  const genreWeights = parseEncodedWeightRules(artistGenresMap['__genre_weights__']);
+  const artistWeights = parseEncodedWeightRules(artistGenresMap['__artist_weights__']);
+  const rawMode = artistGenresMap['__genre_alloc_mode__']?.[0];
+  const allocMode =
+    rawMode === 'primary_100' || rawMode === 'equal' || rawMode === 'primary_60_40'
+      ? rawMode
+      : 'primary_60_40';
+
+  const baseShares = new Map<string, { displayName: string; ratio: number }>();
+  const addBase = (tag: string, ratio: number) => {
+    const k = tag.trim().toLowerCase();
+    if (!k || ratio <= 0) return;
+    const prev = baseShares.get(k);
+    if (prev) prev.ratio += ratio;
+    else baseShares.set(k, { displayName: tag.trim(), ratio });
+  };
+
+  // Check if any artist on the track has a custom per-artist % weight override
+  const matchedArtistsWithRules = artists
+    .map((a) => ({ name: a, rules: artistWeights.get(a.toLowerCase()) }))
+    .filter((x) => x.rules && x.rules.length > 0);
+
+  if (matchedArtistsWithRules.length > 0) {
+    const artWeight = 1 / matchedArtistsWithRules.length;
+    for (const item of matchedArtistsWithRules) {
+      for (const r of item.rules!) {
+        addBase(r.target, artWeight * r.ratio);
+      }
+    }
+  } else {
+    // Collect unique genres in preserved priority order (first tag = Primary!)
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const a of artists) {
+      for (const g of artistGenresMap[a.toLowerCase()] ?? []) {
+        const k = g.trim().toLowerCase();
+        if (k && !seen.has(k)) {
+          seen.add(k);
+          ordered.push(g.trim());
+        }
+      }
+    }
+    if (ordered.length === 0) return [];
+
+    if (ordered.length === 1 || allocMode === 'primary_100') {
+      addBase(ordered[0], 1);
+    } else if (allocMode === 'equal') {
+      const share = 1 / ordered.length;
+      for (const g of ordered) addBase(g, share);
+    } else {
+      // 'primary_60_40': Tag #1 gets 60%, remaining tags share 40%
+      addBase(ordered[0], 0.6);
+      const secShare = 0.4 / (ordered.length - 1);
+      for (let i = 1; i < ordered.length; i++) {
+        addBase(ordered[i], secShare);
+      }
+    }
+  }
+
+  // Expand any genre-level composition rules (e.g. vocaloid = 60% vocaloid + 40% electronic)
+  const finalShares = new Map<string, { key: string; displayName: string; ratio: number }>();
+  for (const [k, info] of baseShares.entries()) {
+    const comps = genreWeights.get(k);
+    if (comps && comps.length > 0) {
+      for (const c of comps) {
+        const ck = c.target.toLowerCase();
+        const prev = finalShares.get(ck);
+        if (prev) prev.ratio += info.ratio * c.ratio;
+        else finalShares.set(ck, { key: ck, displayName: c.target, ratio: info.ratio * c.ratio });
+      }
+    } else {
+      const prev = finalShares.get(k);
+      if (prev) prev.ratio += info.ratio;
+      else finalShares.set(k, { key: k, displayName: info.displayName, ratio: info.ratio });
+    }
+  }
+
+  return Array.from(finalShares.values());
+}
+
 function accumulateArtistGenres(
   genreMap: Map<string, ShareAccEntry>,
   artists: string[],
   msPlayed: number,
   artistGenresMap: Record<string, string[]>
 ): void {
-  const matchedGenres = new Set<string>();
-  for (const a of artists) {
-    const genres = artistGenresMap[a.toLowerCase()];
-    if (genres && genres.length > 0) {
-      for (const g of genres) matchedGenres.add(g);
-    }
-  }
-
-  if (matchedGenres.size === 0) {
-    return;
-  }
-
-  const weightsMap = parseGenreWeights(artistGenresMap);
-  const shareMs = msPlayed / matchedGenres.size;
-  for (const g of matchedGenres) {
-    const comps = weightsMap.get(g.toLowerCase());
-    if (comps && comps.length > 0) {
-      for (const c of comps) {
-        addShareAcc(genreMap, c.target.toLowerCase(), c.target, shareMs * c.ratio, c.ratio);
-      }
-    } else {
-      addShareAcc(genreMap, g.toLowerCase(), g, shareMs, 1);
-    }
+  const shares = resolveArtistGenreShares(artists, artistGenresMap);
+  for (const sh of shares) {
+    addShareAcc(genreMap, sh.key, sh.displayName, msPlayed * sh.ratio, sh.ratio);
   }
 }
 

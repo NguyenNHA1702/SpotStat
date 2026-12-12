@@ -637,10 +637,32 @@ export async function setPlaybackVolume(
 const GENRE_CACHE_KEY = 'spotify_recap_artist_genres_v1';
 const GENRE_OVERRIDE_KEY = 'spotify_recap_artist_genre_overrides_v1';
 const GENRE_WEIGHTS_KEY = 'spotify_recap_genre_weights_v1';
+const ARTIST_WEIGHTS_KEY = 'spotify_recap_artist_genre_weights_v1';
+const GENRE_ALLOC_MODE_KEY = 'spotify_recap_genre_alloc_mode_v1';
+
+export type GenreAllocationMode = 'primary_60_40' | 'primary_100' | 'equal';
 
 export interface GenreWeightPart {
   target: string;
   pct: number;
+}
+
+export function loadGenreAllocationMode(): GenreAllocationMode {
+  try {
+    const raw = localStorage.getItem(GENRE_ALLOC_MODE_KEY);
+    if (raw === 'primary_100' || raw === 'equal' || raw === 'primary_60_40') return raw;
+    return 'primary_60_40';
+  } catch {
+    return 'primary_60_40';
+  }
+}
+
+export function saveGenreAllocationMode(mode: GenreAllocationMode): void {
+  try {
+    localStorage.setItem(GENRE_ALLOC_MODE_KEY, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export function loadGenreWeights(): Record<string, GenreWeightPart[]> {
@@ -657,6 +679,41 @@ export function loadGenreWeights(): Record<string, GenreWeightPart[]> {
 export function saveGenreWeights(map: Record<string, GenreWeightPart[]>): void {
   try {
     localStorage.setItem(GENRE_WEIGHTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadArtistGenreWeights(): Record<string, GenreWeightPart[]> {
+  try {
+    const raw = localStorage.getItem(ARTIST_WEIGHTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, GenreWeightPart[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveArtistGenreWeightOverride(
+  artistKeys: string[],
+  parts: GenreWeightPart[]
+): void {
+  const cleanParts = parts
+    .map((p) => ({ target: p.target.trim().toLowerCase(), pct: Math.round(p.pct) }))
+    .filter((p) => Boolean(p.target) && p.pct > 0);
+  const map = loadArtistGenreWeights();
+  for (const rawKey of artistKeys) {
+    const k = rawKey.trim().toLowerCase();
+    if (!k) continue;
+    if (cleanParts.length === 0) {
+      delete map[k];
+    } else {
+      map[k] = cleanParts;
+    }
+  }
+  try {
+    localStorage.setItem(ARTIST_WEIGHTS_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage quota errors
   }
@@ -731,6 +788,8 @@ export function resetArtistGenreOverrides(): void {
   try {
     localStorage.removeItem(GENRE_OVERRIDE_KEY);
     localStorage.removeItem(GENRE_WEIGHTS_KEY);
+    localStorage.removeItem(ARTIST_WEIGHTS_KEY);
+    localStorage.removeItem(GENRE_ALLOC_MODE_KEY);
   } catch {
     // Ignore storage errors
   }
@@ -751,6 +810,13 @@ export function loadCachedArtistGenres(): Record<string, string[]> {
     } else {
       delete merged['__genre_weights__'];
     }
+    const encodedArtistWeights = encodeGenreWeights(loadArtistGenreWeights());
+    if (encodedArtistWeights.length > 0) {
+      merged['__artist_weights__'] = encodedArtistWeights;
+    } else {
+      delete merged['__artist_weights__'];
+    }
+    merged['__genre_alloc_mode__'] = [loadGenreAllocationMode()];
     return merged;
   } catch {
     return {};

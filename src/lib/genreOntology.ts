@@ -546,6 +546,125 @@ export function suggestTrackGenresFromMetadata(
     .sort((a, b) => b.score - a.score || a.genre.localeCompare(b.genre));
 }
 
+export function isGenreMetaKey(key: string): boolean {
+  return key.startsWith('__');
+}
+
+export interface TrackClassificationHealth {
+  status: 'verified' | 'uncertain' | 'warning' | 'ok';
+  reasons: string[];
+  suggestedFixTags: string[];
+}
+
+/**
+ * Evaluates whether a track's assigned genres match its measured BPM / calibrated Mood
+ * and online tool signals (MusicBrainz / VocaDB), surfacing suspicious or missing classifications.
+ */
+export function analyzeTrackClassificationHealth(
+  track: SpotifyTrackItem,
+  artistGenresMap: Record<string, string[]>,
+  options: {
+    energy: number;
+    isCalibrated?: boolean;
+    bpm?: number | null;
+    genreVerify?: 'verified' | 'uncertain' | null;
+    onlineSignals?: Array<{ genre: string; reason: string; weight: number }>;
+  }
+): TrackClassificationHealth {
+  const primary = track.artists?.[0];
+  const curRaw =
+    (primary?.name ? artistGenresMap[primary.name.toLowerCase()] : undefined) ??
+    (primary?.id ? artistGenresMap[primary.id] : undefined) ??
+    [];
+  const curGenres = Array.from(
+    new Set(curRaw.map((g) => g.trim().toLowerCase()).filter(Boolean))
+  );
+
+  const onlineTags = Array.from(
+    new Set(
+      (options.onlineSignals ?? [])
+        .map((s) => normalizeGenreName(s.genre))
+        .filter((g) => Boolean(g) && g !== 'music')
+    )
+  );
+
+  if (options.genreVerify === 'verified') {
+    return { status: 'verified', reasons: ['Đã xác nhận phân loại đúng'], suggestedFixTags: [] };
+  }
+
+  const reasons: string[] = [];
+  const suggestedFixTags: string[] = [];
+
+  if (curGenres.length === 0) {
+    reasons.push('Nghệ sĩ chưa có thẻ thể loại nào');
+    for (const t of onlineTags) suggestedFixTags.push(t);
+  } else {
+    // 1) Coarse iTunes / generic single tag check (like Galdive -> ['ambient'])
+    if (curGenres.length === 1 && ['ambient', 'pop', 'alternative', 'rock', 'music'].includes(curGenres[0])) {
+      if (onlineTags.length > 0 && !onlineTags.includes(curGenres[0])) {
+        reasons.push(
+          `Đang gắn thẻ rộng "${curGenres[0]}" nhưng Tool quét ra: ${onlineTags.slice(0, 3).join(', ')}`
+        );
+        for (const t of onlineTags) suggestedFixTags.push(t);
+      } else if (curGenres[0] === 'ambient' && ((options.bpm ?? 0) >= 100 || options.energy >= 42)) {
+        reasons.push('Đang gắn "ambient" nhưng nhịp/năng lượng bài hát không trầm như ambient');
+      }
+    }
+
+    // 2) Genre expectation vs Measured BPM / Calibrated Mood contradiction
+    const knownEnergies = curGenres
+      .map((g) => getCanonicalDef(normalizeGenreName(g))?.typicalEnergy)
+      .filter((e): e is number => typeof e === 'number');
+    if (knownEnergies.length > 0 && (options.isCalibrated || typeof options.bpm === 'number')) {
+      const expected =
+        knownEnergies.length === 1
+          ? knownEnergies[0]
+          : knownEnergies[0] * 0.6 +
+            (knownEnergies.slice(1).reduce((a, b) => a + b, 0) / (knownEnergies.length - 1)) * 0.4;
+      const diff = options.energy - expected;
+      if (diff >= 28 && options.energy >= 60) {
+        reasons.push(
+          `Thẻ (${curGenres[0]}) thiên nhẹ (~${Math.round(expected)}) nhưng bài đo được mạnh (${options.energy}/100)`
+        );
+      } else if (diff <= -28 && options.energy <= 45) {
+        reasons.push(
+          `Thẻ (${curGenres[0]}) thiên mạnh (~${Math.round(expected)}) nhưng bài khá nhẹ (${options.energy}/100)`
+        );
+      }
+    }
+
+    // 3) Online Tool contradiction (0 overlap with strong online genres)
+    if (
+      reasons.length === 0 &&
+      onlineTags.length >= 2 &&
+      !curGenres.some((g) => onlineTags.includes(normalizeGenreName(g)))
+    ) {
+      reasons.push(
+        `Chưa khớp gợi ý Tool (${onlineTags.slice(0, 3).join(', ')})`
+      );
+      for (const t of onlineTags) suggestedFixTags.push(t);
+    }
+  }
+
+  if (options.genreVerify === 'uncertain') {
+    return {
+      status: 'uncertain',
+      reasons: reasons.length > 0 ? reasons : ['Bạn đã đánh dấu bài này "Chưa chắc / Cần kiểm tra"'],
+      suggestedFixTags: Array.from(new Set(suggestedFixTags)).slice(0, 4),
+    };
+  }
+
+  if (reasons.length > 0) {
+    return {
+      status: 'warning',
+      reasons,
+      suggestedFixTags: Array.from(new Set(suggestedFixTags)).slice(0, 4),
+    };
+  }
+
+  return { status: 'ok', reasons: [], suggestedFixTags: [] };
+}
+
 /**
  * Finds exact alias clusters in an artistGenresMap (e.g., "hip hop", "rap", "hip-hop" -> "hip-hop/rap")
  * so the user can normalize their dataset cleanly in 1 click.
@@ -555,7 +674,7 @@ export function findStandardizableAliases(
 ): Array<{ canonical: string; variants: string[]; artistCount: number }> {
   const byCanon = new Map<string, { variants: Set<string>; artists: Set<string> }>();
   for (const [artistKey, list] of Object.entries(artistGenresMap)) {
-    if (artistKey === '__genre_weights__') continue;
+    if (isGenreMetaKey(artistKey)) continue;
     for (const raw of list ?? []) {
       const lower = raw.trim().toLowerCase();
       if (!lower) continue;
