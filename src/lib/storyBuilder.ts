@@ -1,0 +1,873 @@
+import type { AudioAnalysisEntry, TrackEnergyShape } from '../types/spotify';
+import { getTrackAudioKey } from './audioWaveform';
+import { getCanonicalDef, isNonMusicalIdentityTag, normalizeGenreName } from './genreOntology';
+import type { AnalyzedMixTrack } from './mixAnalysis';
+import {
+  getTrackUserMeta,
+  type StoryEmotion,
+  type TrackUserMeta,
+} from './userTrackMeta';
+
+export type { StoryEmotion, TrackEnergyShape };
+
+export type ClimaxArc = 'rising' | 'relentless' | 'fading' | 'double_peak' | 'slow_burn';
+export type StoryEnding = 'happy' | 'sad' | 'bittersweet' | 'healing' | 'cliffhanger';
+export type TransitionStyle = 'smooth' | 'dramatic';
+export type ActRatioPreset = 'classic' | 'slow_burn' | 'fast_hook';
+export type TierPreference = 'all' | 'prefer_sa' | 'only_sa';
+
+export interface StoryBlueprint {
+  climaxArc: ClimaxArc;
+  preferredTrackShape: 'any' | TrackEnergyShape;
+  coreEmotions: StoryEmotion[];
+  ending: StoryEnding;
+  transitionStyle: TransitionStyle;
+  trackCount: number;
+  actRatio: ActRatioPreset;
+  tierPref: TierPreference;
+  avoidRepeatArtist: boolean;
+  preferLowSkip: boolean;
+}
+
+export interface StorySlotSpec {
+  index: number;
+  act: 1 | 2 | 3;
+  beatLabel: string;
+  targetEnergy: number;
+  targetEmotions: StoryEmotion[];
+  desiredShape: 'any' | TrackEnergyShape;
+  isActBoundary: boolean;
+}
+
+export interface StorySlotState {
+  id: string;
+  trackUri: string | null;
+  locked: boolean;
+}
+
+export interface InferredStoryProfile {
+  emotions: Record<StoryEmotion, number>;
+  topEmotions: StoryEmotion[];
+  energyShape: TrackEnergyShape;
+}
+
+export interface ScoredStoryCandidate {
+  item: AnalyzedMixTrack;
+  matchPct: number;
+  rawScore: number;
+  reasons: string[];
+  profile: InferredStoryProfile;
+}
+
+export const ALL_STORY_EMOTIONS: StoryEmotion[] = [
+  'angry',
+  'sad',
+  'nostalgic',
+  'heroic',
+  'uplifting',
+  'dark',
+  'romantic',
+  'mysterious',
+  'playful',
+];
+
+export const STORY_EMOTION_OPTIONS: Array<{
+  id: StoryEmotion;
+  icon: string;
+  label: string;
+  shortLabel: string;
+  desc: string;
+  chipCls: string;
+}> = [
+  {
+    id: 'angry',
+    icon: '🔥',
+    label: 'Giận dữ / Chiến đấu',
+    shortLabel: 'Giận dữ',
+    desc: 'Gắt, phản kháng, bùng nổ',
+    chipCls: 'bg-rose-500/20 border-rose-400/50 text-rose-200',
+  },
+  {
+    id: 'sad',
+    icon: '😢',
+    label: 'Buồn / Tan vỡ',
+    shortLabel: 'Buồn',
+    desc: 'Lắng sâu, suy tư, da diết',
+    chipCls: 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200',
+  },
+  {
+    id: 'nostalgic',
+    icon: '✨',
+    label: 'Hoài niệm / Mơ màng',
+    shortLabel: 'Hoài niệm',
+    desc: 'Ký ức, êm dịu, man mác',
+    chipCls: 'bg-purple-500/20 border-purple-400/50 text-purple-200',
+  },
+  {
+    id: 'heroic',
+    icon: '⚡',
+    label: 'Hào hùng / Bứt phá',
+    shortLabel: 'Hào hùng',
+    desc: 'Sử thi, cao trào, vượt giới hạn',
+    chipCls: 'bg-amber-500/20 border-amber-400/50 text-amber-200',
+  },
+  {
+    id: 'uplifting',
+    icon: '☀️',
+    label: 'Tươi sáng / Hy vọng',
+    shortLabel: 'Tươi sáng',
+    desc: 'Ấm áp, tích cực, rạng rỡ',
+    chipCls: 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200',
+  },
+  {
+    id: 'dark',
+    icon: '🌑',
+    label: 'U ám / Căng thẳng',
+    shortLabel: 'U ám',
+    desc: 'Nặng nề, đêm tối, áp lực',
+    chipCls: 'bg-zinc-600/30 border-zinc-400/50 text-zinc-200',
+  },
+  {
+    id: 'romantic',
+    icon: '💖',
+    label: 'Lãng mạn / Tình yêu',
+    shortLabel: 'Lãng mạn',
+    desc: 'Ngọt ngào, rung động, tình cảm',
+    chipCls: 'bg-pink-500/20 border-pink-400/50 text-pink-200',
+  },
+  {
+    id: 'mysterious',
+    icon: '🕵️',
+    label: 'Hồi hộp / Bí ẩn',
+    shortLabel: 'Bí ẩn',
+    desc: 'Huyền bí, lôi cuốn, dồn nén',
+    chipCls: 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200',
+  },
+  {
+    id: 'playful',
+    icon: '😄',
+    label: 'Cười / Vui nhộn',
+    shortLabel: 'Vui nhộn',
+    desc: 'Bắt tai, nhí nhảnh, giàu năng lượng vui',
+    chipCls: 'bg-yellow-500/20 border-yellow-400/50 text-yellow-200',
+  },
+];
+
+export const CLIMAX_ARC_OPTIONS: Array<{
+  id: ClimaxArc;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'rising', label: 'Mạnh dần lên đỉnh', desc: 'Mở vừa -> dồn cao trào cuối Act 2 -> hạ dư âm' },
+  { id: 'relentless', label: 'Mạnh cả bài / Xuyên suốt', desc: 'Áp lực cao liên tục, chỉ thở nhẹ ở giữa' },
+  { id: 'fading', label: 'Nhẹ dần / Hạ nhiệt', desc: 'Bắt đầu cháy/căng rồi lắng dịu qua từng Hồi' },
+  { id: 'double_peak', label: '2 Đỉnh & Cú ngoặt', desc: 'Lên cao sớm -> hẫng sâu giữa Act 2 -> nổ lớn hơn' },
+  { id: 'slow_burn', label: 'Đốt chậm rồi vỡ òa', desc: 'Nén sâu suốt Act 1-2 rồi bùng vỡ giải tỏa cuối truyện' },
+];
+
+export const TRACK_SHAPE_OPTIONS: Array<{
+  id: 'any' | TrackEnergyShape;
+  label: string;
+  shortLabel: string;
+}> = [
+  { id: 'any', label: 'Tự do theo ngữ cảnh', shortLabel: 'Tự do' },
+  { id: 'steady', label: 'Mạnh/ổn định cả bài', shortLabel: 'Đều' },
+  { id: 'rising', label: 'Mạnh dần (Build-up)', shortLabel: 'Mạnh dần' },
+  { id: 'falling', label: 'Nhẹ dần (Fade-out)', shortLabel: 'Nhẹ dần' },
+  { id: 'drop', label: 'Có Drop / Nổ mạnh', shortLabel: 'Có Drop' },
+];
+
+export const ENDING_OPTIONS: Array<{
+  id: StoryEnding;
+  icon: string;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'happy', icon: '🌅', label: 'Happy Ending', desc: 'Sáng bừng, ấm áp, trọn vẹn' },
+  { id: 'sad', icon: '🌧️', label: 'Sad / Tragic', desc: 'Lắng sâu, day dứt, buông lơi' },
+  { id: 'bittersweet', icon: '🍂', label: 'Bittersweet', desc: 'Man mác buồn nhưng thanh thản' },
+  { id: 'healing', icon: '🌌', label: 'Healing / Giải tỏa', desc: 'Dịu vết thương, nhẹ nhõm cuối chặng' },
+  { id: 'cliffhanger', icon: '🔥', label: 'Cliffhanger / Encore', desc: 'Kết mở căng tràn dư chấn cao trào' },
+];
+
+export const ACT_RATIO_OPTIONS: Array<{
+  id: ActRatioPreset;
+  label: string;
+  ratios: [number, number, number];
+}> = [
+  { id: 'classic', label: 'Chuẩn 25 / 50 / 25', ratios: [0.25, 0.5, 0.25] },
+  { id: 'slow_burn', label: 'Đốt chậm 35 / 45 / 20', ratios: [0.35, 0.45, 0.2] },
+  { id: 'fast_hook', label: 'Vào nhanh 15 / 65 / 20', ratios: [0.15, 0.65, 0.2] },
+];
+
+export const DEFAULT_STORY_BLUEPRINT: StoryBlueprint = {
+  climaxArc: 'rising',
+  preferredTrackShape: 'any',
+  coreEmotions: ['heroic'],
+  ending: 'happy',
+  transitionStyle: 'smooth',
+  trackCount: 12,
+  actRatio: 'classic',
+  tierPref: 'prefer_sa',
+  avoidRepeatArtist: true,
+  preferLowSkip: true,
+};
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function clamp100(v: number): number {
+  return Math.max(0, Math.min(100, Math.round(v * 10) / 10));
+}
+
+export function getEmotionMeta(id: StoryEmotion) {
+  return STORY_EMOTION_OPTIONS.find((e) => e.id === id) ?? STORY_EMOTION_OPTIONS[0];
+}
+
+export function suggestStoryPlaylistName(bp: StoryBlueprint): string {
+  const emoStr =
+    bp.coreEmotions.length > 0
+      ? bp.coreEmotions.map((e) => getEmotionMeta(e).shortLabel).join(' & ')
+      : '3 Hồi';
+  const endMeta = ENDING_OPTIONS.find((x) => x.id === bp.ending) ?? ENDING_OPTIONS[0];
+  return `3-Act: ${emoStr} → ${endMeta.label} (${bp.trackCount} bài)`;
+}
+
+function computeActCounts(total: number, ratioId: ActRatioPreset): [number, number, number] {
+  const n = Math.max(3, Math.round(total));
+  const preset = ACT_RATIO_OPTIONS.find((r) => r.id === ratioId) ?? ACT_RATIO_OPTIONS[0];
+  const [r1, r2] = preset.ratios;
+  let a1 = Math.max(1, Math.round(n * r1));
+  let a2 = Math.max(1, Math.round(n * r2));
+  let a3 = Math.max(1, n - a1 - a2);
+  while (a1 + a2 + a3 > n) {
+    if (a2 >= a1 && a2 >= a3 && a2 > 1) a2--;
+    else if (a1 > 1) a1--;
+    else a3--;
+  }
+  while (a1 + a2 + a3 < n) a2++;
+  return [a1, a2, a3];
+}
+
+const ENDING_EMOTIONS: Record<StoryEnding, StoryEmotion[]> = {
+  happy: ['uplifting', 'playful', 'romantic'],
+  sad: ['sad', 'nostalgic', 'dark'],
+  bittersweet: ['nostalgic', 'sad', 'romantic'],
+  healing: ['uplifting', 'nostalgic', 'romantic'],
+  cliffhanger: ['heroic', 'mysterious', 'angry'],
+};
+
+const SETUP_COMPANION_EMOTION: Record<StoryEmotion, StoryEmotion[]> = {
+  angry: ['dark', 'mysterious'],
+  sad: ['nostalgic', 'mysterious'],
+  nostalgic: ['romantic', 'sad'],
+  heroic: ['mysterious', 'uplifting'],
+  uplifting: ['playful', 'romantic'],
+  dark: ['mysterious', 'sad'],
+  romantic: ['nostalgic', 'uplifting'],
+  mysterious: ['dark', 'nostalgic'],
+  playful: ['uplifting', 'romantic'],
+};
+
+/**
+ * Generates per-slot energy targets, story beat labels, and emotion profiles across Act I -> III.
+ */
+export function buildStorySlotSpecs(blueprint: StoryBlueprint): StorySlotSpec[] {
+  const n = Math.max(3, Math.round(blueprint.trackCount));
+  const [a1Count, a2Count, a3Count] = computeActCounts(n, blueprint.actRatio);
+  const core: StoryEmotion[] =
+    blueprint.coreEmotions.length > 0 ? blueprint.coreEmotions : ['heroic'];
+
+  const specs: StorySlotSpec[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const t = n <= 1 ? 0.5 : i / (n - 1);
+    const act: 1 | 2 | 3 = i < a1Count ? 1 : i < a1Count + a2Count ? 2 : 3;
+    const isActBoundary = i === a1Count || i === a1Count + a2Count;
+    const actLocal =
+      act === 1
+        ? (i + 0.5) / a1Count
+        : act === 2
+          ? (i - a1Count + 0.5) / a2Count
+          : (i - a1Count - a2Count + 0.5) / a3Count;
+
+    let baseEnergy = 55;
+    switch (blueprint.climaxArc) {
+      case 'rising': {
+        if (act === 1) baseEnergy = 34 + actLocal * 22;
+        else if (act === 2) {
+          baseEnergy =
+            actLocal < 0.5
+              ? 56 + actLocal * 36
+              : actLocal < 0.68
+                ? 74 - (actLocal - 0.5) * 45
+                : 66 + ((actLocal - 0.68) / 0.32) * 26;
+        } else {
+          baseEnergy = 78 - actLocal * 42;
+        }
+        break;
+      }
+      case 'relentless': {
+        if (act === 1) baseEnergy = 76 + actLocal * 12;
+        else if (act === 2) baseEnergy = actLocal > 0.42 && actLocal < 0.58 ? 72 : 86 + Math.sin(actLocal * Math.PI) * 8;
+        else baseEnergy = 84 - actLocal * 16;
+        break;
+      }
+      case 'fading': {
+        baseEnergy = 88 - t * 62;
+        break;
+      }
+      case 'double_peak': {
+        if (act === 1) baseEnergy = 44 + actLocal * 32;
+        else if (act === 2) {
+          if (actLocal < 0.3) baseEnergy = 78 + actLocal * 20;
+          else if (actLocal < 0.58) baseEnergy = 84 - ((actLocal - 0.3) / 0.28) * 38;
+          else baseEnergy = 48 + ((actLocal - 0.58) / 0.42) * 46;
+        } else {
+          baseEnergy = 76 - actLocal * 40;
+        }
+        break;
+      }
+      case 'slow_burn': {
+        if (act === 1) baseEnergy = 26 + actLocal * 16;
+        else if (act === 2) {
+          baseEnergy =
+            actLocal < 0.6
+              ? 40 + actLocal * 28
+              : 58 + ((actLocal - 0.6) / 0.4) * 36;
+        } else {
+          baseEnergy = 86 - actLocal * 36;
+        }
+        break;
+      }
+    }
+
+    // Act 3 energy nuance based on Ending type
+    if (act === 3) {
+      const endWeight = 0.35 + actLocal * 0.45;
+      let endAnchor = 50;
+      if (blueprint.ending === 'happy') endAnchor = 60;
+      else if (blueprint.ending === 'sad') endAnchor = 24;
+      else if (blueprint.ending === 'bittersweet') endAnchor = 38;
+      else if (blueprint.ending === 'healing') endAnchor = 44;
+      else if (blueprint.ending === 'cliffhanger') endAnchor = 82;
+      baseEnergy = baseEnergy * (1 - endWeight) + endAnchor * endWeight;
+    }
+
+    let targetEmotions: StoryEmotion[];
+    if (act === 1) {
+      const companion = SETUP_COMPANION_EMOTION[core[0]] ?? [];
+      targetEmotions = Array.from(new Set([...core, ...companion.slice(0, 1)]));
+    } else if (act === 2) {
+      targetEmotions = [...core];
+    } else {
+      const endEmos = ENDING_EMOTIONS[blueprint.ending] ?? ['uplifting'];
+      targetEmotions = actLocal >= 0.45 ? endEmos : Array.from(new Set([endEmos[0], ...core]));
+    }
+
+    let desiredShape: 'any' | TrackEnergyShape = blueprint.preferredTrackShape;
+    if (desiredShape === 'any') {
+      if (act === 1 && blueprint.climaxArc === 'rising') desiredShape = 'rising';
+      else if (act === 2 && actLocal >= 0.65 && blueprint.climaxArc !== 'fading') desiredShape = 'drop';
+      else if (act === 3 && (blueprint.ending === 'sad' || blueprint.ending === 'healing')) {
+        desiredShape = 'falling';
+      }
+    }
+
+    let beatLabel = '';
+    if (act === 1) {
+      beatLabel = i === 0 ? 'Mở màn' : actLocal > 0.65 ? 'Chuyển biến' : 'Dẫn nhập';
+    } else if (act === 2) {
+      if (blueprint.climaxArc === 'double_peak' && actLocal >= 0.32 && actLocal <= 0.6) {
+        beatLabel = 'Khoảng lặng / Ngoặt';
+      } else if (actLocal >= 0.72) {
+        beatLabel = 'Đỉnh cao trào';
+      } else {
+        beatLabel = 'Leo thang';
+      }
+    } else {
+      beatLabel = i === n - 1 ? 'Cái kết' : 'Hạ màn / Dư âm';
+    }
+
+    specs.push({
+      index: i,
+      act,
+      beatLabel,
+      targetEnergy: clamp100(baseEnergy),
+      targetEmotions,
+      desiredShape,
+      isActBoundary,
+    });
+  }
+
+  return specs;
+}
+
+const GENRE_EMOTION_PRIORS: Array<{
+  match: (g: string) => boolean;
+  weights: Partial<Record<StoryEmotion, number>>;
+}> = [
+  {
+    match: (g) => /(metal|deathcore|hardcore|phonk|punk|rage|breakcore|screamo)/.test(g),
+    weights: { angry: 0.75, dark: 0.65, heroic: 0.5 },
+  },
+  {
+    match: (g) => /(rock|j-rock|visual kei|hard rock|alternative rock)/.test(g),
+    weights: { heroic: 0.65, angry: 0.5, dark: 0.35 },
+  },
+  {
+    match: (g) => /(edm|dubstep|drum and bass|dnb|trance|hardstyle|techno|nightcore)/.test(g),
+    weights: { heroic: 0.7, uplifting: 0.5, playful: 0.35 },
+  },
+  {
+    match: (g) => /(ballad|acoustic|piano|classical|orchestral)/.test(g),
+    weights: { sad: 0.65, nostalgic: 0.6, romantic: 0.5 },
+  },
+  {
+    match: (g) => /(lo-fi|lofi|ambient|chill|dream pop|shoegaze|city pop)/.test(g),
+    weights: { nostalgic: 0.75, mysterious: 0.45, romantic: 0.45, sad: 0.35 },
+  },
+  {
+    match: (g) => /(r&b|soul|neo-soul|bossa nova|jazz)/.test(g),
+    weights: { romantic: 0.72, nostalgic: 0.5, sad: 0.35 },
+  },
+  {
+    match: (g) => /(indie|vietnamese indie|indie pop|folk)/.test(g),
+    weights: { nostalgic: 0.65, romantic: 0.48, sad: 0.45 },
+  },
+  {
+    match: (g) => /(anime|vocaloid)/.test(g),
+    weights: { heroic: 0.6, uplifting: 0.45, playful: 0.4, mysterious: 0.3 },
+  },
+  {
+    match: (g) => /(funk|disco|k-pop|hyperpop|future bass|dance-pop|synthpop|electro swing)/.test(g),
+    weights: { playful: 0.7, uplifting: 0.65, romantic: 0.35 },
+  },
+  {
+    match: (g) => /(dark pop|synthwave|trap|hip-hop|rap)/.test(g),
+    weights: { dark: 0.62, mysterious: 0.58, angry: 0.35 },
+  },
+];
+
+const KEYWORD_EMOTION_CUES: Array<{ emotion: StoryEmotion; re: RegExp }> = [
+  {
+    emotion: 'romantic',
+    re: /\b(love|lover|kiss|heart|romance|darling|sweet|crush|marry|together|yêu|thương|tim|nhớ em|hẹn|tình|koi|ai|suki)\b/i,
+  },
+  {
+    emotion: 'mysterious',
+    re: /\b(mystery|secret|shadow|ghost|whisper|night|midnight|labyrinth|phantom|stranger|darkness|bí mật|bóng đêm|ảo|huyền|kuro|yami|kage)\b/i,
+  },
+  {
+    emotion: 'playful',
+    re: /\b(happy|party|dance|fun|smile|laugh|joy|sunshine|summer|bounce|sugar|cười|vui|nhảy|nắng|natsu|warau)\b/i,
+  },
+  {
+    emotion: 'angry',
+    re: /\b(angry|rage|hate|kill|war|fight|burn|break|venom|rebel|monster|blood|fury|giận|chiến|phá|đốt|hận)\b/i,
+  },
+  {
+    emotion: 'sad',
+    re: /\b(sad|cry|tears|goodbye|alone|lonely|broken|rain|hurt|miss you|sorry|pain|buồn|khóc|mưa|chia tay|cô đơn|đau|namida|sayonara)\b/i,
+  },
+  {
+    emotion: 'nostalgic',
+    re: /\b(memory|memories|dream|yesterday|youth|autumn|retro|nostalgia|ky ức|kỷ niệm|mơ|xưa|thu|yume|natsukashii)\b/i,
+  },
+  {
+    emotion: 'heroic',
+    re: /\b(hero|rise|legend|victory|overdrive|blaze|storm|infinity|sky|wings|fly|chinh phục|bứt phá|bão|hikari)\b/i,
+  },
+  {
+    emotion: 'uplifting',
+    re: /\b(hope|shine|light|bright|rainbow|morning|alive|free|bloom|hy vọng|sáng|bình minh|tự do)\b/i,
+  },
+  {
+    emotion: 'dark',
+    re: /\b(abyss|void|doom|demon|nightmare|dead|bleed|curse|fear|tối|vực|ác mộng|ma)\b/i,
+  },
+];
+
+/**
+ * Estimates a track's emotional vector + contour shape from user labels, audio metrics, genres & title cues.
+ */
+export function inferTrackStoryProfile(
+  item: AnalyzedMixTrack,
+  userMeta?: TrackUserMeta,
+  audio?: AudioAnalysisEntry
+): InferredStoryProfile {
+  const scores: Record<StoryEmotion, number> = {
+    angry: 0.12,
+    sad: 0.12,
+    nostalgic: 0.15,
+    heroic: 0.14,
+    uplifting: 0.15,
+    dark: 0.12,
+    romantic: 0.14,
+    mysterious: 0.13,
+    playful: 0.12,
+  };
+
+  const energy = item.mood.energy;
+  const bpm = item.mood.bpm ?? audio?.bpm ?? null;
+  const zcr = audio?.zcr ?? null;
+  const crestDb = audio?.crestDb ?? null;
+
+  // 1) Acoustic energy / tempo / texture signals
+  if (energy >= 74) {
+    scores.heroic += 0.34;
+    scores.angry += 0.28;
+    scores.playful += zcr !== null && zcr >= 0.08 ? 0.12 : 0.06;
+    scores.dark += 0.16;
+  } else if (energy >= 52) {
+    scores.uplifting += 0.28;
+    scores.playful += 0.24;
+    scores.romantic += 0.18;
+    scores.mysterious += 0.14;
+  } else {
+    scores.sad += 0.32;
+    scores.nostalgic += 0.34;
+    scores.romantic += 0.22;
+    scores.mysterious += 0.18;
+  }
+
+  if (typeof bpm === 'number') {
+    if (bpm >= 145) {
+      scores.heroic += 0.15;
+      scores.angry += 0.14;
+    } else if (bpm >= 115 && bpm <= 134 && energy >= 52) {
+      scores.playful += 0.18;
+      scores.uplifting += 0.15;
+    } else if (bpm <= 92) {
+      scores.sad += 0.18;
+      scores.nostalgic += 0.16;
+      scores.romantic += 0.12;
+    }
+  }
+
+  if (typeof crestDb === 'number' && crestDb <= 8.0 && energy >= 66) {
+    scores.angry += 0.14;
+    scores.dark += 0.12;
+  }
+
+  // 2) Genre priors (skip non-musical identity tags)
+  for (const rawTag of item.mood.tags) {
+    if (isNonMusicalIdentityTag(rawTag)) continue;
+    const g = normalizeGenreName(rawTag) || rawTag.toLowerCase();
+    for (const rule of GENRE_EMOTION_PRIORS) {
+      if (rule.match(g)) {
+        for (const [emo, w] of Object.entries(rule.weights) as Array<[StoryEmotion, number]>) {
+          scores[emo] += w * 0.65;
+        }
+      }
+    }
+    const canon = getCanonicalDef(g);
+    if (canon && canon.typicalEnergy <= 35) {
+      scores.sad += 0.12;
+      scores.nostalgic += 0.12;
+    }
+  }
+
+  // 3) Lightweight title & album keyword signals
+  const haystack = `${item.track.name} ${item.track.album?.name ?? ''}`;
+  for (const cue of KEYWORD_EMOTION_CUES) {
+    if (cue.re.test(haystack)) {
+      scores[cue.emotion] += 0.35;
+    }
+  }
+
+  // 4) User-assigned Story Emotions override / strongly dominate
+  const explicitEmotions = userMeta?.emotions ?? [];
+  if (explicitEmotions.length > 0) {
+    for (const emo of ALL_STORY_EMOTIONS) {
+      scores[emo] *= 0.45;
+    }
+    for (const emo of explicitEmotions) {
+      scores[emo] = 1.0;
+    }
+  }
+
+  for (const emo of ALL_STORY_EMOTIONS) {
+    scores[emo] = clamp01(scores[emo]);
+  }
+
+  const topEmotions = [...ALL_STORY_EMOTIONS]
+    .sort((a, b) => scores[b] - scores[a])
+    .slice(0, 2);
+
+  const energyShape: TrackEnergyShape =
+    userMeta?.energyShape ?? audio?.energyShape ?? 'steady';
+
+  return { emotions: scores, topEmotions, energyShape };
+}
+
+function isTrackTierAllowed(userMeta: TrackUserMeta | undefined, pref: TierPreference): boolean {
+  if (pref !== 'only_sa') return true;
+  const tier = userMeta?.tier;
+  return tier === 'S' || tier === 'A';
+}
+
+function samePrimaryArtist(a?: AnalyzedMixTrack | null, b?: AnalyzedMixTrack | null): boolean {
+  if (!a || !b) return false;
+  const n1 = a.track.artists?.[0]?.name?.trim().toLowerCase();
+  const n2 = b.track.artists?.[0]?.name?.trim().toLowerCase();
+  return Boolean(n1 && n2 && n1 === n2);
+}
+
+function bpmClosenessScore(aBpm: number | null | undefined, bBpm: number | null | undefined): number {
+  if (!aBpm || !bBpm) return 0.55;
+  const candidates = [
+    Math.abs(aBpm - bBpm),
+    Math.abs(aBpm * 2 - bBpm),
+    Math.abs(aBpm - bBpm * 2),
+  ];
+  const minDiff = Math.min(...candidates);
+  return clamp01(1 - minDiff / 36);
+}
+
+function sharedGenreBonus(a: AnalyzedMixTrack, b: AnalyzedMixTrack): number {
+  const aTags = a.mood.tags.filter((t) => !isNonMusicalIdentityTag(t));
+  const bTags = new Set(b.mood.tags.filter((t) => !isNonMusicalIdentityTag(t)));
+  return aTags.some((t) => bTags.has(t)) ? 1 : 0;
+}
+
+/**
+ * Scores a candidate track for a target Story slot considering neighboring tracks & blueprint rules.
+ */
+export function scoreCandidateForSlot(
+  item: AnalyzedMixTrack,
+  spec: StorySlotSpec,
+  blueprint: StoryBlueprint,
+  context: {
+    prevItem?: AnalyzedMixTrack | null;
+    nextItem?: AnalyzedMixTrack | null;
+    userMeta?: TrackUserMeta;
+    audio?: AudioAnalysisEntry;
+  }
+): ScoredStoryCandidate {
+  const profile = inferTrackStoryProfile(item, context.userMeta, context.audio);
+  const reasons: string[] = [];
+
+  // 1) Energy Curve Match (35%)
+  const eDiff = Math.abs(item.mood.energy - spec.targetEnergy);
+  let energyScore = clamp01(1 - eDiff / 44);
+  if (spec.desiredShape !== 'any') {
+    if (profile.energyShape === spec.desiredShape) {
+      energyScore = clamp01(energyScore + 0.16);
+      const shapeInfo = TRACK_SHAPE_OPTIONS.find((s) => s.id === profile.energyShape);
+      if (shapeInfo) reasons.push(`Nhịp ${shapeInfo.shortLabel.toLowerCase()}`);
+    } else if (profile.energyShape !== 'steady') {
+      energyScore = clamp01(energyScore - 0.08);
+    }
+  }
+  if (eDiff <= 10) {
+    reasons.push(`Khớp lực (${item.mood.energy}/${Math.round(spec.targetEnergy)})`);
+  }
+
+  // 2) Emotion Match (30%)
+  const targetEmos = spec.targetEmotions.length > 0 ? spec.targetEmotions : ['heroic' as StoryEmotion];
+  const emoValues = targetEmos.map((e) => profile.emotions[e] ?? 0.15);
+  const maxEmo = Math.max(...emoValues);
+  const avgEmo = emoValues.reduce((s, v) => s + v, 0) / emoValues.length;
+  const emotionScore = clamp01(maxEmo * 0.72 + avgEmo * 0.28);
+  const bestEmo = targetEmos.slice().sort((a, b) => profile.emotions[b] - profile.emotions[a])[0];
+  if (profile.emotions[bestEmo] >= 0.45) {
+    const meta = getEmotionMeta(bestEmo);
+    reasons.push(`${meta.icon} ${meta.shortLabel}`);
+  }
+
+  // 3) Transition Fit with Previous & Next Neighbors (15%)
+  const neighbors = [context.prevItem, context.nextItem].filter(Boolean) as AnalyzedMixTrack[];
+  let transitionScore = 0.65;
+  if (neighbors.length > 0) {
+    let sumT = 0;
+    for (const nb of neighbors) {
+      const stepDiff = Math.abs(item.mood.energy - nb.mood.energy);
+      const bpmSim = bpmClosenessScore(item.mood.bpm, nb.mood.bpm);
+      const sameGenre = sharedGenreBonus(item, nb);
+      if (blueprint.transitionStyle === 'smooth') {
+        const smoothStep = clamp01(1 - Math.max(0, stepDiff - 8) / 36);
+        sumT += smoothStep * 0.6 + bpmSim * 0.25 + sameGenre * 0.15;
+      } else {
+        // Dramatic: reward punchy contrasts at act boundaries or between scenes
+        const contrastTarget = spec.isActBoundary ? 24 : 16;
+        const dramaticStep = clamp01(1 - Math.abs(stepDiff - contrastTarget) / 32);
+        sumT += dramaticStep * 0.75 + bpmSim * 0.25;
+      }
+    }
+    transitionScore = sumT / neighbors.length;
+    if (context.prevItem) {
+      const delta = Math.round((item.mood.energy - context.prevItem.mood.energy) * 10) / 10;
+      const deltaStr = delta >= 0 ? `+${delta}` : `${delta}`;
+      if (blueprint.transitionStyle === 'smooth' && Math.abs(delta) <= 12) {
+        reasons.push(`Nối mượt (${deltaStr} Mood)`);
+      } else if (blueprint.transitionStyle === 'dramatic' && Math.abs(delta) >= 14) {
+        reasons.push(`Chuyển gắt (${deltaStr} Mood)`);
+      }
+    }
+  }
+
+  // 4) Personal Quality / Tier & Skip Fit (12%)
+  let qualityScore = 0.55;
+  const tier = context.userMeta?.tier;
+  if (tier === 'S') {
+    qualityScore = 1.0;
+    reasons.push('Tier S');
+  } else if (tier === 'A') {
+    qualityScore = 0.88;
+    reasons.push('Tier A');
+  } else if (tier === 'B') {
+    qualityScore = 0.68;
+  } else if (tier === 'C') {
+    qualityScore = 0.45;
+  } else if (tier === 'D') {
+    qualityScore = 0.2;
+  }
+  if (blueprint.tierPref === 'prefer_sa' && (tier === 'S' || tier === 'A')) {
+    qualityScore = Math.min(1, qualityScore + 0.1);
+  }
+  if (blueprint.preferLowSkip) {
+    const skipPct = item.skip.recentPct ?? item.skip.allTimePct;
+    if (typeof skipPct === 'number') {
+      if (skipPct <= 14) qualityScore = clamp01(qualityScore + 0.12);
+      else if (skipPct >= 38) qualityScore = clamp01(qualityScore - 0.24);
+    }
+  }
+
+  // 5) Variety Guard (8%)
+  let varietyScore = 1.0;
+  if (
+    blueprint.avoidRepeatArtist &&
+    (samePrimaryArtist(item, context.prevItem) || samePrimaryArtist(item, context.nextItem))
+  ) {
+    varietyScore = 0.05;
+  }
+
+  const rawScore =
+    energyScore * 0.35 +
+    emotionScore * 0.3 +
+    transitionScore * 0.15 +
+    qualityScore * 0.12 +
+    varietyScore * 0.08;
+
+  const matchPct = Math.max(15, Math.min(99, Math.round(rawScore * 100)));
+  return {
+    item,
+    matchPct,
+    rawScore,
+    reasons: reasons.slice(0, 3),
+    profile,
+  };
+}
+
+/**
+ * Recommends top candidates for a specific slot from unused tracks in the user's selected pool.
+ */
+export function recommendCandidatesForSlot(
+  pool: AnalyzedMixTrack[],
+  spec: StorySlotSpec,
+  blueprint: StoryBlueprint,
+  options: {
+    excludedUris: Set<string>;
+    prevItem?: AnalyzedMixTrack | null;
+    nextItem?: AnalyzedMixTrack | null;
+    userMetaMap: Record<string, TrackUserMeta>;
+    audioCache: Record<string, AudioAnalysisEntry>;
+    limit?: number;
+    offset?: number;
+  }
+): ScoredStoryCandidate[] {
+  const candidates = pool.filter((item) => {
+    if (options.excludedUris.has(item.track.uri)) return false;
+    const meta = getTrackUserMeta(item.track, options.userMetaMap);
+    return isTrackTierAllowed(meta, blueprint.tierPref);
+  });
+
+  // Fallback to all unused tracks if 'only_sa' yields too few tracks
+  const effectivePool =
+    candidates.length > 0
+      ? candidates
+      : pool.filter((item) => !options.excludedUris.has(item.track.uri));
+
+  const scored = effectivePool.map((item) =>
+    scoreCandidateForSlot(item, spec, blueprint, {
+      prevItem: options.prevItem,
+      nextItem: options.nextItem,
+      userMeta: getTrackUserMeta(item.track, options.userMetaMap),
+      audio: options.audioCache[getTrackAudioKey(item.track)],
+    })
+  );
+
+  scored.sort(
+    (a, b) =>
+      b.rawScore - a.rawScore ||
+      (b.item.skip.allTimePlays || 0) - (a.item.skip.allTimePlays || 0)
+  );
+
+  const limit = options.limit ?? 5;
+  const total = scored.length;
+  if (total === 0) return [];
+  const start = options.offset ? (options.offset * limit) % total : 0;
+  const out: ScoredStoryCandidate[] = [];
+  for (let i = 0; i < Math.min(limit, total); i++) {
+    out.push(scored[(start + i) % total]);
+  }
+  return out;
+}
+
+/**
+ * Fills empty (or all unlocked when replaceUnlocked = true) story slots respecting locked tracks.
+ */
+export function autoFillStorySlots(
+  pool: AnalyzedMixTrack[],
+  slots: StorySlotState[],
+  specs: StorySlotSpec[],
+  blueprint: StoryBlueprint,
+  userMetaMap: Record<string, TrackUserMeta>,
+  audioCache: Record<string, AudioAnalysisEntry>,
+  options?: { replaceUnlocked?: boolean; varietyJitter?: boolean }
+): StorySlotState[] {
+  const byUri = new Map(pool.map((x) => [x.track.uri, x]));
+  const next = slots.map((s) => ({
+    ...s,
+    trackUri:
+      options?.replaceUnlocked && !s.locked
+        ? null
+        : s.trackUri && byUri.has(s.trackUri)
+          ? s.trackUri
+          : null,
+  }));
+
+  const used = new Set<string>();
+  for (const s of next) {
+    if (s.trackUri) used.add(s.trackUri);
+  }
+
+  for (let i = 0; i < next.length; i++) {
+    if (next[i].trackUri) continue;
+    const spec = specs[i];
+    if (!spec) continue;
+    const prevItem = i > 0 && next[i - 1].trackUri ? byUri.get(next[i - 1].trackUri!) ?? null : null;
+    const nextItem =
+      i < next.length - 1 && next[i + 1].trackUri ? byUri.get(next[i + 1].trackUri!) ?? null : null;
+
+    const recs = recommendCandidatesForSlot(pool, spec, blueprint, {
+      excludedUris: used,
+      prevItem,
+      nextItem,
+      userMetaMap,
+      audioCache,
+      limit: options?.varietyJitter ? 3 : 1,
+    });
+    if (recs.length === 0) continue;
+    const chosen =
+      options?.varietyJitter && recs.length > 1
+        ? recs[Math.floor(Math.random() * Math.min(3, recs.length))]
+        : recs[0];
+    next[i] = { ...next[i], trackUri: chosen.item.track.uri };
+    used.add(chosen.item.track.uri);
+  }
+
+  return next;
+}

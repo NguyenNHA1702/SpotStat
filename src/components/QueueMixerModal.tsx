@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  Film,
   Flame,
   Heart,
   Layers,
@@ -72,6 +73,14 @@ import {
   type TrackTier,
 } from '../lib/userTrackMeta';
 
+import {
+  DEFAULT_STORY_BLUEPRINT,
+  suggestStoryPlaylistName,
+  type StoryBlueprint,
+  type StorySlotState,
+} from '../lib/storyBuilder';
+import { StoryQueueBuilder } from './StoryQueueBuilder';
+
 interface QueueMixerModalProps {
   open: boolean;
   embedded?: boolean;
@@ -90,6 +99,7 @@ interface QueueMixerModalProps {
   onTokensUpdated: (tokens: AuthTokens) => void;
   onSuccessNotice: (msg: string) => void;
   onCreatedPlaylist?: (pl: SpotifyPlaylistItem) => void;
+  onUpdateArtistGenres?: (artistKeys: string[], genres: string[]) => void;
 }
 
 export function QueueMixerModal({
@@ -110,6 +120,7 @@ export function QueueMixerModal({
   onTokensUpdated,
   onSuccessNotice,
   onCreatedPlaylist,
+  onUpdateArtistGenres,
 }: QueueMixerModalProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [includeTopTracks, setIncludeTopTracks] = useState(false);
@@ -122,6 +133,29 @@ export function QueueMixerModal({
   // Mix & Behavior Controls
   const [mixMode, setMixMode] = useState<MixMode>('shuffle');
   const [moodFlow, setMoodFlow] = useState<MoodFlowMode>('free');
+  const [threeActMode, setThreeActMode] = useState<'auto' | 'story'>('auto');
+  const [storyBlueprint, setStoryBlueprint] = useState<StoryBlueprint>(DEFAULT_STORY_BLUEPRINT);
+  const [storySlots, setStorySlots] = useState<StorySlotState[]>(() =>
+    Array.from({ length: DEFAULT_STORY_BLUEPRINT.trackCount }, (_, i) => ({
+      id: `story-slot-${i}`,
+      trackUri: null,
+      locked: false,
+    }))
+  );
+
+  useEffect(() => {
+    setStorySlots((prev) => {
+      const target = Math.max(3, Math.round(storyBlueprint.trackCount));
+      if (prev.length === target) return prev;
+      if (prev.length > target) return prev.slice(0, target);
+      const added = Array.from({ length: target - prev.length }, (_, i) => ({
+        id: `story-slot-${Date.now()}-${prev.length + i}`,
+        trackUri: null,
+        locked: false,
+      }));
+      return [...prev, ...added];
+    });
+  }, [storyBlueprint.trackCount]);
   const [limitMode, setLimitMode] = useState<'count' | 'duration'>('count');
   const [maxCount, setMaxCount] = useState<number>(60);
   const [targetDurationMins, setTargetDurationMins] = useState<number>(60);
@@ -648,8 +682,8 @@ export function QueueMixerModal({
       });
   }, [analyzedPool, tagSearch, selectedTags]);
 
-  // Apply Multi-Tag Filter + Dual Skip Filter + Mix Mode + Mood Flow + Max Count
-  const mixStats = useMemo(() => {
+  // Filtered Pool after Multi-Tag Filter + Dual Skip Filter (used by both Auto Mix & Story Builder)
+  const filteredPool = useMemo(() => {
     let filtered = analyzedPool;
 
     // 1) Multi-tag genre filtering (a track can have multiple tags)
@@ -671,18 +705,21 @@ export function QueueMixerModal({
           return allTimePct === null || allTimePct <= skipCapPct;
         }
         if (skipScope === 'recent') {
-          // If no recent play, fall back to keeping it unless strictly skipped recently
           return recentPct === null || recentPct <= skipCapPct;
         }
-        // 'both': pass if all-time (if known) <= cap AND recent (if known) <= cap
         const passAll = allTimePct === null || allTimePct <= skipCapPct;
         const passRecent = recentPct === null || recentPct <= skipCapPct;
         return passAll && passRecent;
       });
     }
 
+    return filtered;
+  }, [analyzedPool, selectedTags, tagMatchMode, skipCapPct, skipScope]);
+
+  // Apply Mix Mode + Mood Flow + Max Count for Auto Mix
+  const mixStats = useMemo(() => {
     // 3) Base ordering from mixMode
-    let arranged = [...filtered];
+    let arranged = [...filteredPool];
     if (mixMode === 'low_skip') {
       arranged.sort((a, b) => {
         const pick = (m: AnalyzedMixTrack) => {
@@ -730,10 +767,7 @@ export function QueueMixerModal({
 
     return computeMixAnalytics(flowOrdered);
   }, [
-    analyzedPool,
-    selectedTags,
-    tagMatchMode,
-    skipCapPct,
+    filteredPool,
     skipScope,
     mixMode,
     limitMode,
@@ -747,6 +781,27 @@ export function QueueMixerModal({
     () => mixStats.perTrack.map((it) => it.track),
     [mixStats.perTrack]
   );
+
+  const isStoryBuilderActive = moodFlow === 'three_act' && threeActMode === 'story';
+
+  const storyPlacedItems = useMemo(() => {
+    const byUri = new Map(filteredPool.map((x) => [x.track.uri, x]));
+    return storySlots
+      .map((s) => (s.trackUri ? byUri.get(s.trackUri) ?? null : null))
+      .filter(Boolean) as AnalyzedMixTrack[];
+  }, [filteredPool, storySlots]);
+
+  const storyAnalytics = useMemo(
+    () => computeMixAnalytics(storyPlacedItems),
+    [storyPlacedItems]
+  );
+
+  const activeExportTracks = useMemo(
+    () => (isStoryBuilderActive ? storyPlacedItems.map((it) => it.track) : mixedTracks),
+    [isStoryBuilderActive, storyPlacedItems, mixedTracks]
+  );
+
+  const activeExportStats = isStoryBuilderActive ? storyAnalytics : mixStats;
 
   // Smart Mood Fill Suggestions (if Mix is skewed or user sets Target Vibe)
   const fillSuggestionState = useMemo(() => {
@@ -856,16 +911,26 @@ export function QueueMixerModal({
     return { width, height, points, linePath, areaPath };
   }, [mixStats.perTrack]);
 
+  async function handlePreviewSingleTrack(uri: string) {
+    setError(null);
+    try {
+      const updated = await playTrackUris(clientId, tokensRef.current, [uri]);
+      onTokensUpdated(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lỗi phát thử bài hát');
+    }
+  }
+
   async function handlePlayNow() {
-    if (mixedTracks.length === 0) return;
+    if (activeExportTracks.length === 0) return;
     setBusyAction('Đang gửi lệnh phát...');
     setError(null);
     try {
-      const uris = mixedTracks.slice(0, 500).map((t) => t.uri);
+      const uris = activeExportTracks.slice(0, 500).map((t) => t.uri);
       const updated = await playTrackUris(clientId, tokensRef.current, uris);
       onTokensUpdated(updated);
       onSuccessNotice(
-        `Đã phát Mix ${uris.length} bài (${formatDurationLong(mixStats.totalDurationMs)} • Skip AT ${mixStats.avgAllTimeSkipPct ?? 0}%)!`
+        `Đã phát ${isStoryBuilderActive ? 'Câu chuyện 3 Hồi' : 'Mix'} ${uris.length} bài (${formatDurationLong(activeExportStats.totalDurationMs)} • Skip AT ${activeExportStats.avgAllTimeSkipPct ?? 0}%)!`
       );
       if (!embedded) onClose();
     } catch (err) {
@@ -876,8 +941,9 @@ export function QueueMixerModal({
   }
 
   async function handleAddToQueue() {
-    if (mixedTracks.length === 0) return;
-    const batch = queueBatchLimit > 0 ? mixedTracks.slice(0, queueBatchLimit) : mixedTracks;
+    if (activeExportTracks.length === 0) return;
+    const batch =
+      queueBatchLimit > 0 ? activeExportTracks.slice(0, queueBatchLimit) : activeExportTracks;
     setBusyAction(`Đang thêm Queue (0/${batch.length})...`);
     setError(null);
     try {
@@ -888,8 +954,10 @@ export function QueueMixerModal({
         (done, total) => setBusyAction(`Đang thêm Queue (${done}/${total})...`)
       );
       onTokensUpdated(res.tokens);
-      onSuccessNotice(`Đã nối ${res.queued} bài từ bản Mix vào Queue!`);
-      onClose();
+      onSuccessNotice(
+        `Đã nối ${res.queued} bài từ ${isStoryBuilderActive ? 'Câu chuyện 3 Hồi' : 'bản Mix'} vào Queue!`
+      );
+      if (!embedded) onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi thêm vào Queue');
     } finally {
@@ -898,7 +966,7 @@ export function QueueMixerModal({
   }
 
   async function handleSaveNewPlaylist() {
-    if (mixedTracks.length === 0 || !newPlaylistName.trim()) return;
+    if (activeExportTracks.length === 0 || !newPlaylistName.trim()) return;
     setBusyAction('Đang lưu playlist mới...');
     setError(null);
     try {
@@ -913,16 +981,16 @@ export function QueueMixerModal({
         clientId,
         t1,
         playlist.id,
-        mixedTracks.map((t) => t.uri)
+        activeExportTracks.map((t) => t.uri)
       );
       onTokensUpdated(t2);
       onCreatedPlaylist?.(playlist);
       setShowSaveInput(false);
       setNewPlaylistName('');
       onSuccessNotice(
-        `Đã tạo playlist "${playlist.name}" (${mixedTracks.length} bài • ${formatDurationLong(mixStats.totalDurationMs)})!`
+        `Đã tạo playlist "${playlist.name}" (${activeExportTracks.length} bài • ${formatDurationLong(activeExportStats.totalDurationMs)})!`
       );
-      onClose();
+      if (!embedded) onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi tạo playlist mới');
     } finally {
@@ -964,15 +1032,44 @@ export function QueueMixerModal({
             So sánh tỉ lệ Skip All-Time vs 90 ngày gần đây, dẫn luồng Mood (Liên tục / Cao trào / Trầm), bù Mood thông minh và lọc theo nhiều tag.
           </p>
         </div>
-        {!embedded && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {moodFlow === 'three_act' && (
+            <div className="flex items-center gap-1 bg-black/45 p-1 rounded-full border border-white/10 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setThreeActMode('auto')}
+                className={`px-2.5 py-1 rounded-full font-bold cursor-pointer transition ${
+                  threeActMode === 'auto'
+                    ? 'bg-cyan-400 text-black'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                ⚡ Auto 3-Act
+              </button>
+              <button
+                type="button"
+                onClick={() => setThreeActMode('story')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold cursor-pointer transition ${
+                  threeActMode === 'story'
+                    ? 'bg-gradient-to-r from-cyan-400 to-purple-400 text-black'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Film className="w-3 h-3" />
+                Story Builder 3-Act
+              </button>
+            </div>
+          )}
+          {!embedded && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </div>
 
             {error && (
@@ -984,8 +1081,23 @@ export function QueueMixerModal({
               </div>
             )}
 
-            {/* 2-Column Body */}
-            <div className="flex-1 grid lg:grid-cols-12 min-h-0 overflow-hidden">
+            {isStoryBuilderActive ? (
+              <StoryQueueBuilder
+                pool={filteredPool}
+                userMetaMap={userMetaMap}
+                audioCache={audioCache}
+                playingTrack={playingTrack}
+                blueprint={storyBlueprint}
+                onBlueprintChange={setStoryBlueprint}
+                slots={storySlots}
+                onSlotsChange={setStorySlots}
+                onPreviewTrack={(uri) => void handlePreviewSingleTrack(uri)}
+                onBackToMixSetup={() => setThreeActMode('auto')}
+                onUpdateArtistGenres={onUpdateArtistGenres}
+              />
+            ) : (
+              /* 2-Column Body */
+              <div className="flex-1 grid lg:grid-cols-12 min-h-0 overflow-hidden">
               {/* LEFT: Sources + Mix/Mood/Skip/Tag Controls OR Source Track Picker */}
               <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-white/10 p-3.5 flex flex-col gap-2.5 min-h-0 overflow-y-auto">
                 {inspectingSourceId ? (
@@ -1376,6 +1488,33 @@ export function QueueMixerModal({
                         </button>
                       ))}
                     </div>
+                    {moodFlow === 'three_act' && (
+                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setThreeActMode('auto')}
+                          className={`py-1.5 px-2 rounded-xl border text-[10px] font-bold cursor-pointer ${
+                            threeActMode === 'auto'
+                              ? 'bg-cyan-400/20 border-cyan-400/60 text-cyan-200'
+                              : 'bg-black/30 border-white/10 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          ⚡ Tự xếp nhanh (Auto 3-Act)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setThreeActMode('story')}
+                          className={`py-1.5 px-2 rounded-xl border text-[10px] font-bold cursor-pointer inline-flex items-center justify-center gap-1 ${
+                            threeActMode === 'story'
+                              ? 'bg-purple-400/25 border-purple-400/70 text-purple-100'
+                              : 'bg-purple-500/10 border-purple-400/30 text-purple-200 hover:bg-purple-500/20'
+                          }`}
+                        >
+                          <Film className="w-3 h-3" />
+                          Dựng Câu Chuyện từng bài →
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Dual Skip Filter Scope + Threshold */}
@@ -2739,6 +2878,7 @@ export function QueueMixerModal({
                 </div>
               </div>
             </div>
+            )}
 
             {/* Footer Actions */}
             <div className="px-5 py-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 bg-black/30 shrink-0">
@@ -2754,7 +2894,7 @@ export function QueueMixerModal({
                     />
                     <button
                       type="button"
-                      disabled={Boolean(busyAction) || !newPlaylistName.trim() || mixedTracks.length === 0}
+                      disabled={Boolean(busyAction) || !newPlaylistName.trim() || activeExportTracks.length === 0}
                       onClick={() => void handleSaveNewPlaylist()}
                       className="px-3 py-1.5 rounded-lg bg-white text-black text-xs font-bold disabled:opacity-40 cursor-pointer"
                     >
@@ -2771,8 +2911,13 @@ export function QueueMixerModal({
                 ) : (
                   <button
                     type="button"
-                    disabled={mixedTracks.length === 0 || Boolean(busyAction)}
-                    onClick={() => setShowSaveInput(true)}
+                    disabled={activeExportTracks.length === 0 || Boolean(busyAction)}
+                    onClick={() => {
+                      if (isStoryBuilderActive && !newPlaylistName.trim()) {
+                        setNewPlaylistName(suggestStoryPlaylistName(storyBlueprint));
+                      }
+                      setShowSaveInput(true);
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -2800,22 +2945,22 @@ export function QueueMixerModal({
                 </div>
                 <button
                   type="button"
-                  disabled={Boolean(busyAction) || mixedTracks.length === 0}
+                  disabled={Boolean(busyAction) || activeExportTracks.length === 0}
                   onClick={() => void handleAddToQueue()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
                   title="Thêm hàng loạt vào cuối Queue hiện tại"
                 >
                   <ListPlus className="w-3.5 h-3.5" />
-                  + Add to Queue ({queueBatchLimit === 0 ? mixedTracks.length : Math.min(queueBatchLimit, mixedTracks.length)})
+                  + Add to Queue ({queueBatchLimit === 0 ? activeExportTracks.length : Math.min(queueBatchLimit, activeExportTracks.length)})
                 </button>
                 <button
                   type="button"
-                  disabled={Boolean(busyAction) || mixedTracks.length === 0}
+                  disabled={Boolean(busyAction) || activeExportTracks.length === 0}
                   onClick={() => void handlePlayNow()}
                   className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-[var(--accent-primary)] text-black text-xs font-bold hover:brightness-110 disabled:opacity-40 cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  Phát Mix ngay ({mixedTracks.length})
+                  {isStoryBuilderActive ? 'Phát Câu chuyện ngay' : 'Phát Mix ngay'} ({activeExportTracks.length})
                 </button>
               </div>
             </div>

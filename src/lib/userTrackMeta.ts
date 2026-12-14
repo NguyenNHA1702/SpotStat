@@ -1,9 +1,21 @@
 import { useEffect, useState } from 'react';
 import type { SpotifyTrackItem } from '../types/recap';
+import type { TrackEnergyShape } from '../types/spotify';
 
+export type { TrackEnergyShape };
 export type ManualMoodBucket = 'peak' | 'mid' | 'chill';
 export type TrackTier = 'S' | 'A' | 'B' | 'C' | 'D';
 export type GenreVerifyStatus = 'verified' | 'uncertain';
+export type StoryEmotion =
+  | 'angry'
+  | 'sad'
+  | 'nostalgic'
+  | 'heroic'
+  | 'uplifting'
+  | 'dark'
+  | 'romantic'
+  | 'mysterious'
+  | 'playful';
 
 export interface TrackUserMeta {
   customTags: string[];
@@ -13,6 +25,8 @@ export interface TrackUserMeta {
   stars?: number | null; // 1..5
   ratingScore?: number | null; // Elo-style pairwise preference score (default 1000)
   genreVerify?: GenreVerifyStatus | null; // User verdict: confirmed correct or needs review
+  emotions?: StoryEmotion[] | null;
+  energyShape?: TrackEnergyShape | null;
   updatedAt: number;
 }
 
@@ -71,6 +85,14 @@ export function saveTrackUserMeta(
       update.ratingScore !== undefined ? update.ratingScore : prev.ratingScore ?? null,
     genreVerify:
       update.genreVerify !== undefined ? update.genreVerify : prev.genreVerify ?? null,
+    emotions:
+      update.emotions !== undefined
+        ? update.emotions && update.emotions.length > 0
+          ? Array.from(new Set(update.emotions))
+          : null
+        : prev.emotions ?? null,
+    energyShape:
+      update.energyShape !== undefined ? update.energyShape : prev.energyShape ?? null,
     updatedAt: Date.now(),
   };
 
@@ -81,7 +103,9 @@ export function saveTrackUserMeta(
     !nextEntry.tier &&
     !nextEntry.stars &&
     nextEntry.ratingScore === null &&
-    !nextEntry.genreVerify
+    !nextEntry.genreVerify &&
+    (!nextEntry.emotions || nextEntry.emotions.length === 0) &&
+    !nextEntry.energyShape
   ) {
     delete all[key];
   } else {
@@ -114,6 +138,8 @@ export function resetTrackUserMeta(options: {
       stars: options.tier ? null : entry.stars ?? null,
       ratingScore: options.tier ? null : entry.ratingScore ?? null,
       genreVerify: options.tags ? null : entry.genreVerify ?? null,
+      emotions: options.mood ? null : entry.emotions ?? null,
+      energyShape: options.mood ? null : entry.energyShape ?? null,
       updatedAt: Date.now(),
     };
     const isEmpty =
@@ -123,7 +149,9 @@ export function resetTrackUserMeta(options: {
       !updated.tier &&
       !updated.stars &&
       updated.ratingScore === null &&
-      !updated.genreVerify;
+      !updated.genreVerify &&
+      (!updated.emotions || updated.emotions.length === 0) &&
+      !updated.energyShape;
     if (!isEmpty) {
       next[key] = updated;
     }

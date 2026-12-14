@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AudioAnalysisEntry } from '../types/spotify';
+import type { AudioAnalysisEntry, TrackEnergyShape } from '../types/spotify';
 import type { SpotifyTrackItem } from '../types/recap';
 
 const AUDIO_EVENT = 'spotify-recap:audio-cache-changed';
@@ -81,6 +81,7 @@ function analyzeAudioBuffer(buf: AudioBuffer): {
   rmsDb: number;
   crestDb: number;
   zcr: number;
+  energyShape: TrackEnergyShape;
 } {
   const ch = buf.getChannelData(0);
   const len = ch.length;
@@ -119,7 +120,31 @@ function analyzeAudioBuffer(buf: AudioBuffer): {
   const zcr = Math.round((crossings / Math.max(1, len)) * 10000) / 10000;
   const bpm = estimateBpmFromEnvelope(env, sr / frameSize);
 
-  return { bpm, rmsDb, crestDb, zcr };
+  let energyShape: TrackEnergyShape = 'steady';
+  if (numFrames >= 20) {
+    const split = Math.max(1, Math.floor(numFrames * 0.4));
+    let firstSq = 0;
+    let lastSq = 0;
+    let envMean = 0;
+    let envMax = 0;
+    for (let f = 0; f < numFrames; f++) {
+      const e = env[f];
+      envMean += e;
+      if (e > envMax) envMax = e;
+      if (f < split) firstSq += e * e;
+      if (f >= numFrames - split) lastSq += e * e;
+    }
+    const firstRms = Math.sqrt(firstSq / split);
+    const lastRms = Math.sqrt(lastSq / split);
+    const meanVal = envMean / Math.max(1, numFrames);
+    const peakRatio = meanVal > 0 ? envMax / meanVal : 1;
+
+    if (lastRms > firstRms * 1.22) energyShape = 'rising';
+    else if (firstRms > lastRms * 1.22) energyShape = 'falling';
+    else if (peakRatio >= 2.6 && crestDb >= 9.5) energyShape = 'drop';
+  }
+
+  return { bpm, rmsDb, crestDb, zcr, energyShape };
 }
 
 export async function analyzeSingleTrackAudio(
@@ -163,6 +188,7 @@ export async function analyzeSingleTrackAudio(
           rmsDb: metrics.rmsDb,
           crestDb: metrics.crestDb,
           zcr: metrics.zcr,
+          energyShape: metrics.energyShape,
         };
       } catch {
         // Keep Deezer gainDb if decode fails

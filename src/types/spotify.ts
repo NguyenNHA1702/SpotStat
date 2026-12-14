@@ -119,12 +119,15 @@ export interface SpotifyBridge {
   onTraySyncNow: (callback: () => void) => () => void;
 }
 
+export type TrackEnergyShape = 'steady' | 'rising' | 'falling' | 'drop';
+
 export interface AudioAnalysisEntry {
   bpm: number | null;
   rmsDb: number | null;
   crestDb: number | null;
   zcr: number | null;
   gainDb: number | null;
+  energyShape?: TrackEnergyShape | null;
   source: 'deezer' | 'itunes' | 'none';
   analyzedAt: number;
 }

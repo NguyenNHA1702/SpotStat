@@ -3713,6 +3713,10 @@ export function App() {
                 onCreatedPlaylist={(pl) => {
                   setPlaylists((prev) => [pl, ...prev]);
                 }}
+                onUpdateArtistGenres={(keys, genres) => {
+                  saveArtistGenresOverride(keys, genres);
+                  setArtistGenresMap(loadCachedArtistGenres());
+                }}
               />
             )}
 
@@ -4704,6 +4708,10 @@ export function App() {
         }}
         onCreatedPlaylist={(pl) => {
           setPlaylists((prev) => [pl, ...prev]);
+        }}
+        onUpdateArtistGenres={(keys, genres) => {
+          saveArtistGenresOverride(keys, genres);
+          setArtistGenresMap(loadCachedArtistGenres());
         }}
       />
     </div>
