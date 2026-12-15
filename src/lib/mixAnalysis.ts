@@ -175,6 +175,9 @@ const FORMAT_NEUTRAL_TAGS: Record<string, number> = {
 export interface MoodCalibrationProfile {
   sampleCount: number;
   globalShift: number;
+  lowBandShift: number;
+  midBandShift: number;
+  highBandShift: number;
   tagShifts: Record<string, number>;
   artistShifts: Record<string, number>;
   updatedAt: number;
@@ -194,14 +197,21 @@ const TITLE_HIGH_CUES = [
   'remix',
   'vip mix',
   'club mix',
+  'sped up',
+  'speed up',
   'phonk',
   'hardstyle',
+  'hardcore',
+  'breakcore',
+  'jumpstyle',
   'nightcore',
   'dubstep',
   'metal',
   'overdrive',
   'hyper',
   'eurobeat',
+  'bass boosted',
+  'hvs ver',
   '.exe',
 ];
 
@@ -222,8 +232,6 @@ const TITLE_CALM_CUES = [
   'lullaby',
   'sleep',
   'ambient',
-  'instrumental',
-  'orchestral',
   'stripped',
 ];
 
@@ -464,13 +472,15 @@ export function estimateTrackMood(
       loudScore = gainScore;
     }
 
-    // Continuous tempo scale (slow ballads pull down, 115..195+ BPM ramps smoothly)
+    // Continuous tempo scale (with octave half-time protection for loud >70 masters)
     let tempoAdj = 0;
     if (typeof audio.bpm === 'number') {
-      if (audio.bpm >= 115) {
-        tempoAdj = Math.min(18, ((audio.bpm - 115) / 80) * 18);
-      } else if (audio.bpm < 100) {
-        tempoAdj = -Math.min(16, ((100 - audio.bpm) / 38) * 16);
+      const effectiveBpm =
+        audio.bpm < 94 && loudScore >= 70 ? Math.min(188, audio.bpm * 2) : audio.bpm;
+      if (effectiveBpm >= 115) {
+        tempoAdj = Math.min(18, ((effectiveBpm - 115) / 80) * 18);
+      } else if (effectiveBpm < 100) {
+        tempoAdj = -Math.min(16, ((100 - effectiveBpm) / 38) * 16);
       }
     }
 
@@ -489,6 +499,8 @@ export function estimateTrackMood(
     if (typeof audio.gainDb === 'number') parts.push(`${audio.gainDb} dB`);
     else if (typeof audio.rmsDb === 'number') parts.push(`${audio.rmsDb} dBFS`);
     reasons.push(`Sóng âm: ${parts.join(', ')}`);
+  } else {
+    reasons.push('Chưa đo sóng');
   }
 
   let energy: number;
@@ -500,7 +512,8 @@ export function estimateTrackMood(
   } else if (audioScore !== null) {
     energy = audioScore * 0.85 + 54 * 0.15;
   } else {
-    energy = tagBase;
+    // Apply subtle deterministic per-track spread so unscanned tracks with identical genres don't collapse to one exact score
+    energy = tagScores.length > 0 || formatScores.length > 0 ? tagBase + jitter * 0.8 : tagBase;
   }
 
   // 3) Universal musical-form cues in title/album
@@ -554,13 +567,29 @@ export function estimateTrackMood(
     energy += ((track.popularity - 50) / 50) * 2.5;
   }
 
-  // 5) Automatic Personal Calibration learned from user's manually rated tracks
+  // 5) Automatic Band-Localized Personal Calibration learned from user's manually rated tracks
   if (!options?.skipCalibration) {
     const calibration =
       options?.calibration !== undefined ? options.calibration : activeMoodCalibration;
     if (calibration && calibration.sampleCount > 0) {
+      let bandShift = 0;
+      if (energy <= 45) {
+        bandShift = calibration.lowBandShift;
+      } else if (energy < 56) {
+        const u = (energy - 45) / 11;
+        bandShift = calibration.lowBandShift * (1 - u) + calibration.midBandShift * u;
+      } else if (energy < 68) {
+        bandShift = calibration.midBandShift;
+      } else if (energy < 78) {
+        const u = (energy - 68) / 10;
+        bandShift = calibration.midBandShift * (1 - u) + calibration.highBandShift * u;
+      } else {
+        bandShift = calibration.highBandShift;
+      }
+
       const tagShiftVals: number[] = [];
       for (const rawTag of tags) {
+        if (isNonMusicalIdentityTag(rawTag)) continue;
         const key = normalizeGenreName(rawTag) || rawTag.trim().toLowerCase();
         const s = calibration.tagShifts[key];
         if (typeof s === 'number') tagShiftVals.push(s);
@@ -582,10 +611,15 @@ export function estimateTrackMood(
           ? artistShiftVals.reduce((a, b) => a + b, 0) / artistShiftVals.length
           : 0;
 
-      const totalShift = Math.max(
-        -22,
-        Math.min(22, calibration.globalShift + tagShift * 0.65 + artistShift * 0.75)
+      let totalShift = Math.max(
+        -14,
+        Math.min(14, bandShift + tagShift * 0.6 + artistShift * 0.75)
       );
+      // Do not drag high-energy tracks down unless user explicitly calibrated high-band tracks downward
+      if (energy >= 74 && calibration.highBandShift === 0 && artistShift === 0 && totalShift < 0) {
+        totalShift = 0;
+      }
+
       if (Math.abs(totalShift) >= 0.4) {
         energy += totalShift;
       }
@@ -632,6 +666,7 @@ export function buildMoodCalibrationProfile(
   getTrackAudioKeyFn: (t: SpotifyTrackItem) => string
 ): MoodCalibrationProfile | null {
   const samples: Array<{
+    rawEnergy: number;
     diff: number;
     weight: number;
     tags: string[];
@@ -661,33 +696,69 @@ export function buildMoodCalibrationProfile(
     });
     const diff = Math.max(-35, Math.min(35, target - raw.energy));
     samples.push({
+      rawEnergy: raw.energy,
       diff,
       weight,
-      tags: Array.from(new Set(tags.map((t) => normalizeGenreName(t) || t.trim().toLowerCase()).filter(Boolean))),
+      tags: Array.from(
+        new Set(
+          tags
+            .filter((t) => !isNonMusicalIdentityTag(t))
+            .map((t) => normalizeGenreName(t) || t.trim().toLowerCase())
+            .filter(Boolean)
+        )
+      ),
       artists: (track.artists ?? []).map((a) => a.name.trim().toLowerCase()).filter(Boolean),
     });
   }
 
   if (samples.length === 0) return null;
 
-  let totalWeight = 0;
-  let weightedDiffSum = 0;
-  for (const s of samples) {
-    totalWeight += s.weight;
-    weightedDiffSum += s.diff * s.weight;
-  }
-  // Shrunk global offset so 1-2 tracks don't skew the whole library
-  const rawGlobal = totalWeight > 0 ? weightedDiffSum / totalWeight : 0;
-  const globalShift = Math.max(-12, Math.min(12, rawGlobal * (totalWeight / (totalWeight + 8))));
+  let lowSum = 0;
+  let lowW = 0;
+  let midSum = 0;
+  let midW = 0;
+  let highSum = 0;
+  let highW = 0;
 
-  const tagAcc = new Map<string, { sum: number; weight: number }>();
+  for (const s of samples) {
+    if (s.rawEnergy <= 45) {
+      lowSum += s.diff * s.weight;
+      lowW += s.weight;
+    } else if (s.rawEnergy < 68) {
+      midSum += s.diff * s.weight;
+      midW += s.weight;
+    } else {
+      highSum += s.diff * s.weight;
+      highW += s.weight;
+    }
+  }
+
+  const shrinkBand = (sum: number, w: number) =>
+    w > 0
+      ? Math.max(-8, Math.min(8, Math.round((sum / w) * (w / (w + 6)) * 100) / 100))
+      : 0;
+
+  const lowBandShift = shrinkBand(lowSum, lowW);
+  const midBandShift = shrinkBand(midSum, midW);
+  const highBandShift = shrinkBand(highSum, highW);
+  const totalW = lowW + midW + highW;
+  const globalShift =
+    totalW > 0
+      ? Math.round(((lowBandShift * lowW + midBandShift * midW + highBandShift * highW) / totalW) * 100) / 100
+      : 0;
+
+  const sampleBandShift = (rawE: number) =>
+    rawE <= 45 ? lowBandShift : rawE < 68 ? midBandShift : highBandShift;
+
+  const tagAcc = new Map<string, { sum: number; weight: number; count: number }>();
   const artistAcc = new Map<string, { sum: number; weight: number }>();
   for (const s of samples) {
-    const residual = s.diff - globalShift;
+    const residual = s.diff - sampleBandShift(s.rawEnergy);
     for (const tag of s.tags) {
-      const prev = tagAcc.get(tag) ?? { sum: 0, weight: 0 };
+      const prev = tagAcc.get(tag) ?? { sum: 0, weight: 0, count: 0 };
       prev.sum += residual * s.weight;
       prev.weight += s.weight;
+      prev.count += 1;
       tagAcc.set(tag, prev);
     }
     for (const artist of s.artists) {
@@ -698,23 +769,28 @@ export function buildMoodCalibrationProfile(
     }
   }
 
+  // Only emit tag-level shifts when backed by >= 2 samples so 1 track cannot skew an entire genre
   const tagShifts: Record<string, number> = {};
-  for (const [tag, { sum, weight }] of tagAcc.entries()) {
-    const shrunk = (sum / weight) * (weight / (weight + 3));
-    const clamped = Math.max(-16, Math.min(16, Math.round(shrunk * 100) / 100));
+  for (const [tag, { sum, weight, count }] of tagAcc.entries()) {
+    if (count < 2 || weight < 1.5) continue;
+    const shrunk = (sum / weight) * (weight / (weight + 4));
+    const clamped = Math.max(-10, Math.min(10, Math.round(shrunk * 100) / 100));
     if (Math.abs(clamped) >= 0.4) tagShifts[tag] = clamped;
   }
 
   const artistShifts: Record<string, number> = {};
   for (const [artist, { sum, weight }] of artistAcc.entries()) {
-    const shrunk = (sum / weight) * (weight / (weight + 2.5));
-    const clamped = Math.max(-18, Math.min(18, Math.round(shrunk * 100) / 100));
+    const shrunk = (sum / weight) * (weight / (weight + 3));
+    const clamped = Math.max(-12, Math.min(12, Math.round(shrunk * 100) / 100));
     if (Math.abs(clamped) >= 0.4) artistShifts[artist] = clamped;
   }
 
   return {
     sampleCount: samples.length,
-    globalShift: Math.round(globalShift * 100) / 100,
+    globalShift,
+    lowBandShift,
+    midBandShift,
+    highBandShift,
     tagShifts,
     artistShifts,
     updatedAt: Date.now(),

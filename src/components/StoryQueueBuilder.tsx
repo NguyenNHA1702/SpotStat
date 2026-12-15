@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -336,6 +336,7 @@ export function StoryQueueBuilder({
   const [editingUri, setEditingUri] = useState<string | null>(null);
   const [draggedSlotIdx, setDraggedSlotIdx] = useState<number | null>(null);
   const [dragOverSlotIdx, setDragOverSlotIdx] = useState<number | null>(null);
+  const measuredAttemptRef = useRef<Set<string>>(new Set());
 
   const specs = useMemo(() => buildStorySlotSpecs(blueprint), [blueprint]);
 
@@ -390,6 +391,31 @@ export function StoryQueueBuilder({
     audioCache,
     recOffset,
   ]);
+
+  // Background-measure up to 3 unmeasured recommended tracks so visible cards upgrade to real BPM/RMS/ReplayGain scores
+  useEffect(() => {
+    const missing = recommendations
+      .filter((r) => {
+        const key = getTrackAudioKey(r.item.track);
+        return !audioCache[key] && !measuredAttemptRef.current.has(key);
+      })
+      .slice(0, 3);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const r of missing) {
+        if (cancelled) break;
+        const key = getTrackAudioKey(r.item.track);
+        measuredAttemptRef.current.add(key);
+        await analyzeSingleTrackAudio(r.item.track).catch(() => null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [recommendations, audioCache]);
 
   const manualCandidates = useMemo(() => {
     if (!manualSearchOpen) return [];
@@ -1074,7 +1100,11 @@ export function StoryQueueBuilder({
                                   <span className="text-cyan-300 font-bold">
                                     Mood {rec.item.mood.energy}/100
                                   </span>
-                                  {rec.item.mood.bpm ? ` • ${rec.item.mood.bpm} BPM` : ''}
+                                  {rec.item.mood.bpm ? (
+                                    ` • ${rec.item.mood.bpm} BPM`
+                                  ) : !audioCache[getTrackAudioKey(tr)] ? (
+                                    <span className="text-zinc-500"> • chưa đo sóng</span>
+                                  ) : null}
                                   {uMeta?.tier ? (
                                     <span className="text-amber-300 font-bold"> • Tier {uMeta.tier}</span>
                                   ) : null}

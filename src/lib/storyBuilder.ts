@@ -258,18 +258,6 @@ const ENDING_EMOTIONS: Record<StoryEnding, StoryEmotion[]> = {
   cliffhanger: ['heroic', 'mysterious', 'angry'],
 };
 
-const SETUP_COMPANION_EMOTION: Record<StoryEmotion, StoryEmotion[]> = {
-  angry: ['dark', 'mysterious'],
-  sad: ['nostalgic', 'mysterious'],
-  nostalgic: ['romantic', 'sad'],
-  heroic: ['mysterious', 'uplifting'],
-  uplifting: ['playful', 'romantic'],
-  dark: ['mysterious', 'sad'],
-  romantic: ['nostalgic', 'uplifting'],
-  mysterious: ['dark', 'nostalgic'],
-  playful: ['uplifting', 'romantic'],
-};
-
 /**
  * Generates per-slot energy targets, story beat labels, and emotion profiles across Act I -> III.
  */
@@ -356,10 +344,7 @@ export function buildStorySlotSpecs(blueprint: StoryBlueprint): StorySlotSpec[] 
     }
 
     let targetEmotions: StoryEmotion[];
-    if (act === 1) {
-      const companion = SETUP_COMPANION_EMOTION[core[0]] ?? [];
-      targetEmotions = Array.from(new Set([...core, ...companion.slice(0, 1)]));
-    } else if (act === 2) {
+    if (act === 1 || act === 2) {
       targetEmotions = [...core];
     } else {
       const endEmos = ENDING_EMOTIONS[blueprint.ending] ?? ['uplifting'];
@@ -514,7 +499,7 @@ export function inferTrackStoryProfile(
   const zcr = audio?.zcr ?? null;
   const crestDb = audio?.crestDb ?? null;
 
-  // 1) Acoustic energy / tempo / texture signals
+  // 1) Acoustic energy / tempo / texture signals (do not inject 'mysterious' onto every mellow track)
   if (energy >= 74) {
     scores.heroic += 0.34;
     scores.angry += 0.28;
@@ -524,12 +509,10 @@ export function inferTrackStoryProfile(
     scores.uplifting += 0.28;
     scores.playful += 0.24;
     scores.romantic += 0.18;
-    scores.mysterious += 0.14;
   } else {
     scores.sad += 0.32;
     scores.nostalgic += 0.34;
     scores.romantic += 0.22;
-    scores.mysterious += 0.18;
   }
 
   if (typeof bpm === 'number') {
@@ -593,6 +576,7 @@ export function inferTrackStoryProfile(
   }
 
   const topEmotions = [...ALL_STORY_EMOTIONS]
+    .filter((emo) => scores[emo] >= 0.35)
     .sort((a, b) => scores[b] - scores[a])
     .slice(0, 2);
 

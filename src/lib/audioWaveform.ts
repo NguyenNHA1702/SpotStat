@@ -53,6 +53,7 @@ function estimateBpmFromEnvelope(env: Float32Array, frameRateHz: number): number
   const maxLag = Math.min(flux.length - 1, Math.ceil((60 / 62) * frameRateHz));
   if (maxLag <= minLag) return null;
 
+  const corrByLag = new Float32Array(maxLag + 1);
   let bestLag = -1;
   let bestCorr = -1;
   for (let lag = minLag; lag <= maxLag; lag++) {
@@ -62,6 +63,7 @@ function estimateBpmFromEnvelope(env: Float32Array, frameRateHz: number): number
       sum += flux[i] * flux[i + lag];
     }
     const norm = sum / count;
+    corrByLag[lag] = norm;
     if (norm > bestCorr) {
       bestCorr = norm;
       bestLag = lag;
@@ -69,9 +71,16 @@ function estimateBpmFromEnvelope(env: Float32Array, frameRateHz: number): number
   }
 
   if (bestLag <= 0 || bestCorr <= 0) return null;
+
+  // Prefer double-time lag when strong sub-beat peak exists (prevents 136 BPM tracks locking at 68 BPM)
+  const halfLag = Math.round(bestLag / 2);
+  if (halfLag >= minLag && corrByLag[halfLag] >= bestCorr * 0.78) {
+    bestLag = halfLag;
+  }
+
   let bpm = (60 * frameRateHz) / bestLag;
-  // Fold half/double-time gently into common 75..185 band
-  while (bpm < 72) bpm *= 2;
+  // Fold half/double-time gently into common 76..188 band
+  while (bpm < 76) bpm *= 2;
   while (bpm > 188) bpm /= 2;
   return Math.round(bpm);
 }
