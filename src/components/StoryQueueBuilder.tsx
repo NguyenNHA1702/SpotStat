@@ -297,15 +297,15 @@ function InlineTrackQuickRate({
           >
             -8
           </button>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={0.5}
-            value={energy}
-            onChange={(e) => setEnergy(Number(e.target.value))}
-            className="flex-1 accent-cyan-400 cursor-pointer"
-          />
+          <div
+            className="relative flex-1 h-2 rounded-full bg-black/55 border border-white/10 overflow-hidden"
+            title="Thanh Mood tham khảo — chỉnh nhanh bằng So với bài trước, Thước mốc đã cân, hoặc nút -8/+8"
+          >
+            <div
+              className="h-full bg-gradient-to-r from-indigo-400 via-cyan-400 via-amber-400 to-rose-500 rounded-full transition-all"
+              style={{ width: `${Math.max(2, Math.min(100, energy))}%` }}
+            />
+          </div>
           <button
             type="button"
             onClick={() => setEnergy(energy + 8)}
@@ -313,7 +313,9 @@ function InlineTrackQuickRate({
           >
             +8
           </button>
-          <span className="w-10 text-right font-mono font-bold text-amber-300">{energy}</span>
+          <span className="w-10 text-right font-mono font-bold text-amber-300" title="Chỉ số Mood tham khảo">
+            {energy}
+          </span>
         </div>
 
         <div className="flex items-center gap-1">

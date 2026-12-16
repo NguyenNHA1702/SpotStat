@@ -4327,23 +4327,19 @@ export function App() {
                                     </button>
                                   </div>
 
-                                  {/* Intensity Slider + Quick Tag */}
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      type="range"
-                                      min={0}
-                                      max={100}
-                                      step={0.1}
-                                      value={nowMood.energy}
-                                      onChange={(e) => {
-                                        const v = Number(e.target.value);
-                                        saveTrackUserMeta(playingTrack, {
-                                          manualEnergy: v,
-                                          manualMood: v >= 68 ? 'peak' : v >= 42 ? 'mid' : 'chill',
-                                        });
-                                      }}
-                                      className="flex-1 accent-[var(--accent-primary)] cursor-pointer"
-                                    />
+                                  {/* Read-only Visual Intensity Meter (reference only; adjust relatively) */}
+                                  <div
+                                    className="flex items-center gap-2"
+                                    title="Mức Mood tham khảo để so nặng/nhẹ — dùng So với bài trước, Thước mốc đã cân hoặc Nhẹ -8 / Mạnh +8 để điều chỉnh"
+                                  >
+                                    <div className="relative flex-1 h-2 rounded-full bg-black/55 border border-white/10 overflow-hidden">
+                                      <div
+                                        className="h-full bg-gradient-to-r from-indigo-400 via-cyan-400 via-amber-400 to-rose-500 rounded-full transition-all"
+                                        style={{
+                                          width: `${Math.max(2, Math.min(100, nowMood.energy))}%`,
+                                        }}
+                                      />
+                                    </div>
                                     <span className="text-[10px] font-mono font-bold text-amber-300 w-10 text-right">
                                       {nowMood.energy}
                                     </span>

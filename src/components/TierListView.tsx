@@ -1378,15 +1378,17 @@ export function TierListView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={0.1}
-                    value={pItem.effectiveEnergy}
-                    onChange={(e) => setTrackEnergy(pItem.track, Number(e.target.value))}
-                    className="w-24 accent-[var(--accent-primary)] cursor-pointer"
-                  />
+                  <div
+                    className="relative w-24 h-2 rounded-full bg-black/55 border border-white/10 overflow-hidden"
+                    title="Thanh Mood tham khảo — kéo thả trên dải Spectrum hoặc bấm -2.5 / +2.5"
+                  >
+                    <div
+                      className="h-full bg-gradient-to-r from-indigo-400 via-cyan-400 via-amber-400 to-rose-500 rounded-full transition-all"
+                      style={{
+                        width: `${Math.max(2, Math.min(100, pItem.effectiveEnergy))}%`,
+                      }}
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={() => setTrackEnergy(pItem.track, pItem.effectiveEnergy - 2.5)}
@@ -2723,15 +2725,35 @@ export function TierListView({
                         </button>
                       ))}
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      value={selectedItem.effectiveEnergy}
-                      onChange={(e) => setTrackEnergy(selectedItem.track, Number(e.target.value))}
-                      className="w-28 accent-cyan-400 cursor-pointer"
-                    />
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setTrackEnergy(selectedItem.track, selectedItem.effectiveEnergy - 4)}
+                        className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 text-[10px] font-bold cursor-pointer hover:bg-cyan-500/30"
+                        title="Nhẹ hơn (-4)"
+                      >
+                        Nhẹ
+                      </button>
+                      <div
+                        className="relative w-20 h-2 rounded-full bg-black/55 border border-white/10 overflow-hidden"
+                        title="Thanh Mood tham khảo — kéo chấm tròn trên hệ trục hoặc bấm Nhẹ / Mạnh"
+                      >
+                        <div
+                          className="h-full bg-gradient-to-r from-indigo-400 via-cyan-400 via-amber-400 to-rose-500 rounded-full transition-all"
+                          style={{
+                            width: `${Math.max(2, Math.min(100, selectedItem.effectiveEnergy))}%`,
+                          }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTrackEnergy(selectedItem.track, selectedItem.effectiveEnergy + 4)}
+                        className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px] font-bold cursor-pointer hover:bg-rose-500/30"
+                        title="Mạnh hơn (+4)"
+                      >
+                        Mạnh
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

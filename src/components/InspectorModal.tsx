@@ -278,21 +278,43 @@ function TrackPersonalTagMoodSection({
         </div>
 
         {manualMood && (
-          <div className="flex items-center gap-3 text-[11px] text-zinc-300">
-            <span className="text-zinc-400 shrink-0">Mức năng lượng:</span>
-            <input
-              type="range"
-              min={8}
-              max={98}
-              value={userMeta?.manualEnergy ?? mood.energy}
-              onChange={(e) =>
+          <div className="flex items-center gap-2 text-[11px] text-zinc-300">
+            <span className="text-zinc-400 shrink-0">Mức tham khảo:</span>
+            <button
+              type="button"
+              onClick={() =>
                 saveTrackUserMeta(track, {
                   manualMood,
-                  manualEnergy: Number(e.target.value),
+                  manualEnergy: Math.max(8, Math.round(((userMeta?.manualEnergy ?? mood.energy) - 6) * 10) / 10),
                 })
               }
-              className="flex-1 accent-[var(--accent-primary)]"
-            />
+              className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-bold text-[10px] cursor-pointer hover:bg-cyan-500/30"
+            >
+              Nhẹ
+            </button>
+            <div
+              className="relative flex-1 h-2 rounded-full bg-black/55 border border-white/10 overflow-hidden"
+              title="Thanh Mood tham khảo — nhấn Nhẹ / Mạnh hoặc dùng Survey / Spectrum để căn tương đối"
+            >
+              <div
+                className="h-full bg-gradient-to-r from-indigo-400 via-cyan-400 via-amber-400 to-rose-500 rounded-full transition-all"
+                style={{
+                  width: `${Math.max(2, Math.min(100, userMeta?.manualEnergy ?? mood.energy))}%`,
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                saveTrackUserMeta(track, {
+                  manualMood,
+                  manualEnergy: Math.min(98, Math.round(((userMeta?.manualEnergy ?? mood.energy) + 6) * 10) / 10),
+                })
+              }
+              className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 font-bold text-[10px] cursor-pointer hover:bg-rose-500/30"
+            >
+              Mạnh
+            </button>
             <span className="w-8 text-right font-bold tabular-nums text-white">
               {userMeta?.manualEnergy ?? mood.energy}
             </span>

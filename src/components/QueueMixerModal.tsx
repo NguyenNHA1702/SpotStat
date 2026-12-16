@@ -2334,25 +2334,47 @@ export function QueueMixerModal({
                             </div>
                           </div>
 
-                          {/* Direct Slider + Tier + Tag */}
+                          {/* Read-only Visual Meter + Relative Nudges + Tier + Tag */}
                           <div className="flex flex-wrap items-center gap-3">
-                            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                            <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
                               <span className="text-[10px] text-zinc-400 shrink-0">Độ mạnh:</span>
-                              <input
-                                type="range"
-                                min={0}
-                                max={100}
-                                step={0.1}
-                                value={nowMood.energy}
-                                onChange={(e) => {
-                                  const v = Number(e.target.value);
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const v = Math.max(0, Math.round((nowMood.energy - 6) * 10) / 10);
                                   saveTrackUserMeta(targetTrack, {
                                     manualEnergy: v,
                                     manualMood: v >= 68 ? 'peak' : v >= 42 ? 'mid' : 'chill',
                                   });
                                 }}
-                                className="flex-1 accent-[var(--accent-primary)] cursor-pointer"
-                              />
+                                className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 text-[10px] font-bold cursor-pointer hover:bg-cyan-500/30"
+                                title="Nhẹ hơn (-6)"
+                              >
+                                Nhẹ
+                              </button>
+                              <div
+                                className="relative flex-1 h-2 rounded-full bg-black/55 border border-white/10 overflow-hidden"
+                                title="Thanh Mood tham khảo — so sánh bằng bài trước hoặc nút Nhẹ / Mạnh"
+                              >
+                                <div
+                                  className="h-full bg-gradient-to-r from-indigo-400 via-cyan-400 via-amber-400 to-rose-500 rounded-full transition-all"
+                                  style={{ width: `${Math.max(2, Math.min(100, nowMood.energy))}%` }}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const v = Math.min(100, Math.round((nowMood.energy + 6) * 10) / 10);
+                                  saveTrackUserMeta(targetTrack, {
+                                    manualEnergy: v,
+                                    manualMood: v >= 68 ? 'peak' : v >= 42 ? 'mid' : 'chill',
+                                  });
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px] font-bold cursor-pointer hover:bg-rose-500/30"
+                                title="Mạnh hơn (+6)"
+                              >
+                                Mạnh
+                              </button>
                               <span className="text-xs font-mono font-bold text-amber-300 w-9 text-right">
                                 {nowMood.energy}
                               </span>
@@ -2788,21 +2810,18 @@ export function QueueMixerModal({
                                   );
                                 })}
                                 {userMeta?.manualMood && (
-                                  <div className="flex items-center gap-1.5 ml-1">
-                                    <input
-                                      type="range"
-                                      min={0}
-                                      max={100}
-                                      step={0.1}
-                                      value={userMeta.manualEnergy ?? mood.energy}
-                                      onChange={(e) =>
-                                        saveTrackUserMeta(track, {
-                                          manualMood: userMeta.manualMood,
-                                          manualEnergy: Number(e.target.value),
-                                        })
-                                      }
-                                      className="w-20 accent-[var(--accent-primary)]"
-                                    />
+                                  <div
+                                    className="flex items-center gap-1.5 ml-1"
+                                    title="Mức Mood tham khảo"
+                                  >
+                                    <div className="relative w-20 h-1.5 rounded-full bg-black/55 border border-white/10 overflow-hidden">
+                                      <div
+                                        className="h-full bg-gradient-to-r from-indigo-400 via-cyan-400 via-amber-400 to-rose-500 rounded-full"
+                                        style={{
+                                          width: `${Math.max(2, Math.min(100, userMeta.manualEnergy ?? mood.energy))}%`,
+                                        }}
+                                      />
+                                    </div>
                                     <span className="text-[10px] font-bold text-white tabular-nums w-6">
                                       {userMeta.manualEnergy ?? mood.energy}
                                     </span>
