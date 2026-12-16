@@ -82,7 +82,11 @@ import {
   saveBatchArtistGenresOverride,
   saveCachedArtistGenres,
 } from './lib/spotifyApi';
-import { computeArtistGenreShares } from './lib/genreOntology';
+import {
+  CANONICAL_GENRES,
+  computeArtistGenreShares,
+  normalizeGenreName,
+} from './lib/genreOntology';
 import { formatMinutes, formatRelativeDays, formatShortDate } from './lib/statFormat';
 import { DataSyncPanel } from './components/DataSyncPanel';
 import { PlayerBar } from './components/PlayerBar';
@@ -98,20 +102,31 @@ import { LyricsView } from './components/LyricsView';
 import {
   buildMoodCalibrationProfile,
   estimateTrackMood,
+  findNearestCalibratedAnchors,
   getSkipMetrics,
   getTrackTags,
   setActiveMoodCalibration,
 } from './lib/mixAnalysis';
+import {
+  buildEmotionCalibrationProfile,
+  inferTrackStoryProfile,
+  setActiveEmotionCalibration,
+  STORY_EMOTION_OPTIONS,
+} from './lib/storyBuilder';
 import {
   analyzeSingleTrackAudio,
   getTrackAudioKey,
   useAudioAnalysisCache,
 } from './lib/audioWaveform';
 import {
-  applyRelativeEnergyComparison,
+  getTrackMetaKey,
   getTrackUserMeta,
+  MOOD_COMPARE_REASONS,
+  recordSmartRelativeMood,
+  removeRelativeMoodNote,
   saveTrackUserMeta,
   useTrackUserMetaMap,
+  type StoryEmotion,
   type TrackTier,
 } from './lib/userTrackMeta';
 
@@ -194,6 +209,10 @@ export function App() {
   const [nowJudgePanel, setNowJudgePanel] = useState<'none' | 'mood' | 'duel'>('mood');
   const [remeasuringNow, setRemeasuringNow] = useState(false);
   const [nowTagInput, setNowTagInput] = useState('');
+  const [nowCompareReason, setNowCompareReason] = useState<string | null>(null);
+  const [nowCompareToast, setNowCompareToast] = useState<string | null>(null);
+  const [nowScanningGenres, setNowScanningGenres] = useState(false);
+  const [nowOnlineGenres, setNowOnlineGenres] = useState<Record<string, string[]>>({});
   const [sidebarDuelPair, setSidebarDuelPair] = useState<[number, number]>([0, 1]);
   const [sidebarDuelCount, setSidebarDuelCount] = useState(0);
   const [trackRenderLimit, setTrackRenderLimit] = useState(100);
@@ -290,10 +309,11 @@ export function App() {
   // Phase 5: Theme & Custom CSS
   const [theme, setTheme] = useState<ThemeConfig>({ presetId: 'recap-pink', customCss: '' });
 
-  // Learn personal Mood calibration offsets from manually calibrated tracks and apply to the whole library
+  // Learn personal Mood & Emotion calibration offsets from manually calibrated tracks and apply to the whole library
   const moodCalibration = useMemo(() => {
+    const libraryTracks = [...topTracks, ...likedTracks, ...playlistTracks];
     const profile = buildMoodCalibrationProfile(
-      [...topTracks, ...likedTracks, ...playlistTracks],
+      libraryTracks,
       artistGenresMap,
       historyStats,
       audioCache,
@@ -302,6 +322,12 @@ export function App() {
       getTrackAudioKey
     );
     setActiveMoodCalibration(profile);
+    const emoProfile = buildEmotionCalibrationProfile(
+      libraryTracks,
+      artistGenresMap,
+      userMetaMap
+    );
+    setActiveEmotionCalibration(emoProfile);
     return profile;
   }, [topTracks, likedTracks, playlistTracks, artistGenresMap, historyStats, audioCache, userMetaMap]);
 
@@ -4132,8 +4158,9 @@ export function App() {
                                     ({nowMood.label} • {nowMood.valenceLabel})
                                     {nowMood.isManual
                                       ? ' • Khóa'
-                                      : moodCalibration && moodCalibration.sampleCount > 0
-                                        ? ` • Tự học ${moodCalibration.sampleCount} bài`
+                                      : moodCalibration &&
+                                          (moodCalibration.sampleCount > 0 || moodCalibration.noteCount > 0)
+                                        ? ` • Tự học${moodCalibration.sampleCount > 0 ? ` ${moodCalibration.sampleCount} bài` : ''}${moodCalibration.noteCount > 0 ? ` • ${moodCalibration.noteCount} note` : ''}`
                                         : ''}
                                   </span>
                                 {view === 'playlist' && selectedPlaylist && (
@@ -4320,6 +4347,150 @@ export function App() {
                                     </span>
                                   </div>
 
+                                  {/* Anchor Ruler (nearest manually calibrated landmarks) */}
+                                  {(() => {
+                                    const ruler = findNearestCalibratedAnchors(
+                                      nowMood.energy,
+                                      getTrackMetaKey(playingTrack),
+                                      [...topTracks, ...likedTracks, ...playlistTracks],
+                                      userMetaMap
+                                    );
+                                    const snapEnergy = (val: number) => {
+                                      const clamped = Math.max(0, Math.min(100, Math.round(val * 10) / 10));
+                                      saveTrackUserMeta(playingTrack, {
+                                        manualEnergy: clamped,
+                                        manualMood:
+                                          clamped >= 68 ? 'peak' : clamped >= 42 ? 'mid' : 'chill',
+                                      });
+                                    };
+                                    return (
+                                      <div className="p-1.5 rounded-lg bg-black/40 border border-white/[0.06] space-y-1 text-[9px]">
+                                        <div className="flex items-center justify-between text-zinc-400">
+                                          <span className="font-semibold">Thước mốc đã cân:</span>
+                                          <span>{ruler.totalManual} bài mốc</span>
+                                        </div>
+                                        {ruler.lower || ruler.upper ? (
+                                          <div className="flex flex-wrap gap-1">
+                                            {ruler.lower && (
+                                              <button
+                                                type="button"
+                                                onClick={() => snapEnergy(ruler.lower!.energy - 5)}
+                                                className="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 truncate max-w-[115px] cursor-pointer"
+                                                title={`Nhẹ hơn "${ruler.lower.track.name}" (${ruler.lower.energy})`}
+                                              >
+                                                ← {ruler.lower.track.name} ({ruler.lower.energy})
+                                              </button>
+                                            )}
+                                            {ruler.lower && ruler.upper && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  snapEnergy((ruler.lower!.energy + ruler.upper!.energy) / 2)
+                                                }
+                                                className="px-1.5 py-0.5 rounded bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 font-bold cursor-pointer"
+                                                title="Chốt nằm chính giữa 2 bài mốc"
+                                              >
+                                                Giữa ({Math.round(((ruler.lower.energy + ruler.upper.energy) / 2) * 10) / 10})
+                                              </button>
+                                            )}
+                                            {ruler.upper && (
+                                              <button
+                                                type="button"
+                                                onClick={() => snapEnergy(ruler.upper!.energy + 5)}
+                                                className="px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 truncate max-w-[115px] cursor-pointer"
+                                                title={`Mạnh hơn "${ruler.upper.track.name}" (${ruler.upper.energy})`}
+                                              >
+                                                {ruler.upper.track.name} ({ruler.upper.energy}) →
+                                              </button>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <div className="text-zinc-500">
+                                            Bấm &quot;✓ Hợp lý&quot; vài bài quen để hiện thước mốc
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+
+                                  {/* Quick Emotion Chips (Self-learning across Story & Sidebar) */}
+                                  {(() => {
+                                    const nowEmoProfile = inferTrackStoryProfile(
+                                      {
+                                        track: playingTrack,
+                                        skip: getSkipMetrics(playingTrack, historyStats),
+                                        mood: nowMood,
+                                      },
+                                      nowMeta,
+                                      audioCache[getTrackAudioKey(playingTrack)]
+                                    );
+                                    const curEmos = nowMeta?.emotions ?? [];
+                                    return (
+                                      <div className="p-1.5 rounded-lg bg-black/40 border border-white/[0.06] space-y-1 text-[9px]">
+                                        <div className="flex items-center justify-between gap-1 text-zinc-400">
+                                          <span className="font-semibold">
+                                            Cảm xúc {curEmos.length > 0 ? `(${curEmos.length})` : '(suy luận)'}:
+                                          </span>
+                                          {curEmos.length === 0 && nowEmoProfile.topEmotions.length > 0 ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                saveTrackUserMeta(playingTrack, {
+                                                  emotions: nowEmoProfile.topEmotions,
+                                                })
+                                              }
+                                              className="text-emerald-300 font-semibold hover:underline cursor-pointer"
+                                            >
+                                              ✓ Khớp
+                                            </button>
+                                          ) : curEmos.length > 0 ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                saveTrackUserMeta(playingTrack, { emotions: null })
+                                              }
+                                              className="text-zinc-500 hover:text-zinc-200 underline cursor-pointer"
+                                            >
+                                              Reset
+                                            </button>
+                                          ) : null}
+                                        </div>
+                                        <div className="flex flex-wrap gap-1">
+                                          {STORY_EMOTION_OPTIONS.map((emo) => {
+                                            const explicit = curEmos.includes(emo.id);
+                                            const guessed =
+                                              curEmos.length === 0 &&
+                                              nowEmoProfile.topEmotions.includes(emo.id);
+                                            return (
+                                              <button
+                                                key={emo.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  const exists = curEmos.includes(emo.id);
+                                                  const next: StoryEmotion[] = exists
+                                                    ? curEmos.filter((x) => x !== emo.id)
+                                                    : [...curEmos, emo.id].slice(-3);
+                                                  saveTrackUserMeta(playingTrack, {
+                                                    emotions: next.length > 0 ? next : null,
+                                                  });
+                                                }}
+                                                className={`px-1.5 py-0.2 rounded-full border text-[9px] font-semibold cursor-pointer ${
+                                                  explicit
+                                                    ? emo.chipCls
+                                                    : guessed
+                                                      ? 'bg-white/10 border-dashed border-white/30 text-zinc-200'
+                                                      : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:text-white'
+                                                }`}
+                                              >
+                                                {emo.icon} {emo.shortLabel}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+
                                   <form
                                     onSubmit={(e) => {
                                       e.preventDefault();
@@ -4363,11 +4534,18 @@ export function App() {
                                         if (gl) freq.set(gl, (freq.get(gl) ?? 0) + 1);
                                       });
                                     });
-                                    const quickPickGenres = Array.from(freq.entries())
-                                      .sort((a, b) => b[1] - a[1])
-                                      .map(([g]) => g)
-                                      .filter((g) => !curG.includes(g))
-                                      .slice(0, 6);
+                                    const onlineForNow = (nowOnlineGenres[playingTrack.uri] ?? []).filter(
+                                      (g) => !curG.includes(g)
+                                    );
+                                    const quickPickGenres = Array.from(
+                                      new Set([
+                                        ...onlineForNow,
+                                        ...Array.from(freq.entries())
+                                          .sort((a, b) => b[1] - a[1])
+                                          .map(([g]) => g)
+                                          .filter((g) => !curG.includes(g)),
+                                      ])
+                                    ).slice(0, 7);
                                     const primaryArtistKey = primary?.name?.toLowerCase() ?? primary?.id ?? '';
                                     const shareList = computeArtistGenreShares(
                                       curG,
@@ -4380,6 +4558,37 @@ export function App() {
                                           <span className="text-[9px] text-purple-300 font-bold">
                                             Thể loại (Race ★60/40):
                                           </span>
+                                          <button
+                                            type="button"
+                                            disabled={nowScanningGenres}
+                                            onClick={async () => {
+                                              const inspect = window.spotifyBridge?.inspectTrackGenres;
+                                              if (!inspect || nowScanningGenres) return;
+                                              setNowScanningGenres(true);
+                                              try {
+                                                const res = await inspect({
+                                                  trackName: playingTrack.name,
+                                                  artistName: primary?.name ?? '',
+                                                  artistNames: (playingTrack.artists ?? []).map((a) => a.name),
+                                                });
+                                                const found = (res?.signals ?? [])
+                                                  .map((s) => normalizeGenreName(s.genre) || s.genre.trim().toLowerCase())
+                                                  .filter(Boolean);
+                                                if (found.length > 0) {
+                                                  setNowOnlineGenres((prev) => ({
+                                                    ...prev,
+                                                    [playingTrack.uri]: Array.from(new Set(found)),
+                                                  }));
+                                                }
+                                              } finally {
+                                                setNowScanningGenres(false);
+                                              }
+                                            }}
+                                            className="ml-auto px-1.5 py-0.2 rounded bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/35 text-[9px] text-purple-200 font-semibold cursor-pointer disabled:opacity-50"
+                                            title="Quét MusicBrainz / Deezer / iTunes"
+                                          >
+                                            {nowScanningGenres ? '...' : '🌐 Quét'}
+                                          </button>
                                           {shareList.map((sh) => (
                                             <span
                                               key={sh.genre}
@@ -4463,60 +4672,142 @@ export function App() {
                                             const inputEl = e.currentTarget.elements.namedItem(
                                               'genreAdd'
                                             ) as HTMLInputElement | null;
-                                            const val = inputEl?.value.trim().toLowerCase() ?? '';
-                                            if (!val) return;
-                                            saveArtistGenresOverride(keys, [...curG, val]);
-                                            setArtistGenresMap(loadCachedArtistGenres());
+                                            const rawVal = inputEl?.value.trim() ?? '';
+                                            if (!rawVal) return;
+                                            const val =
+                                              normalizeGenreName(rawVal) || rawVal.toLowerCase();
+                                            if (!curG.includes(val)) {
+                                              saveArtistGenresOverride(keys, [...curG, val]);
+                                              setArtistGenresMap(loadCachedArtistGenres());
+                                            }
                                             if (inputEl) inputEl.value = '';
                                           }}
                                         >
                                           <input
                                             name="genreAdd"
                                             type="text"
+                                            list="sidebar-genre-datalist"
                                             placeholder="+ sửa/thêm thể loại (Enter)..."
                                             className="w-full bg-black/50 border border-purple-400/25 rounded-md px-2 py-1 text-[10px] text-white focus:outline-none focus:border-purple-400"
                                           />
+                                          <datalist id="sidebar-genre-datalist">
+                                            {Array.from(
+                                              new Set([
+                                                ...CANONICAL_GENRES.map((c) => c.id),
+                                                ...Array.from(freq.keys()),
+                                              ])
+                                            )
+                                              .sort()
+                                              .map((g) => (
+                                                <option key={g} value={g} />
+                                              ))}
+                                          </datalist>
                                         </form>
                                       </div>
                                     );
                                   })()}
 
-                                  {/* Compare vs Previous Track */}
+                                  {/* Compare vs Previous Track (Dual Mode: Lock Anchor vs Relative Note) */}
                                   {prevRefTrack && prevRefMood && (
                                     <div className="p-2 rounded-lg bg-black/40 border border-white/[0.06] space-y-1.5">
-                                      <div className="text-[9px] text-zinc-400 truncate">
-                                        So với bài trước:{' '}
-                                        <span className="text-white font-semibold">
-                                          {prevRefTrack.name}
-                                        </span>{' '}
-                                        ({prevRefMood.energy}/100)
+                                      <div className="flex items-center justify-between gap-1 text-[9px]">
+                                        <span className="text-zinc-400 truncate">
+                                          So với bài trước:{' '}
+                                          <span className="text-white font-semibold">
+                                            {prevRefTrack.name}
+                                          </span>{' '}
+                                          ({prevRefMood.energy}/100)
+                                        </span>
+                                        <span
+                                          className={`px-1 py-0.2 rounded font-bold shrink-0 ${
+                                            prevRefMood.isManual
+                                              ? 'bg-emerald-500/20 text-emerald-200'
+                                              : 'bg-purple-500/20 text-purple-200'
+                                          }`}
+                                        >
+                                          {prevRefMood.isManual ? '🔒 Chốt' : '📝 Note'}
+                                        </span>
+                                      </div>
+                                      <div className="flex flex-wrap gap-1">
+                                        {MOOD_COMPARE_REASONS.map((rs) => (
+                                          <button
+                                            key={rs}
+                                            type="button"
+                                            onClick={() =>
+                                              setNowCompareReason((cur) => (cur === rs ? null : rs))
+                                            }
+                                            className={`px-1 py-0.2 rounded border text-[8px] cursor-pointer ${
+                                              nowCompareReason === rs
+                                                ? 'bg-cyan-400/20 border-cyan-400 text-cyan-200 font-semibold'
+                                                : 'bg-black/30 border-white/10 text-zinc-400'
+                                            }`}
+                                          >
+                                            {rs}
+                                          </button>
+                                        ))}
                                       </div>
                                       <div className="grid grid-cols-5 gap-1">
                                         {[
-                                          { label: '+15', title: 'Mạnh hơn hẳn', delta: 15, cls: 'bg-rose-500/20 text-rose-200' },
-                                          { label: '+7', title: 'Mạnh hơn', delta: 7, cls: 'bg-amber-500/20 text-amber-200' },
+                                          { label: '+14', title: 'Mạnh hơn hẳn', delta: 14, cls: 'bg-rose-500/20 text-rose-200' },
+                                          { label: '+6', title: 'Mạnh hơn', delta: 6, cls: 'bg-amber-500/20 text-amber-200' },
                                           { label: '=', title: 'Ngang lực', delta: 0, cls: 'bg-white/10 text-white' },
-                                          { label: '-7', title: 'Nhẹ hơn', delta: -7, cls: 'bg-cyan-500/20 text-cyan-200' },
-                                          { label: '-15', title: 'Nhẹ hơn hẳn', delta: -15, cls: 'bg-indigo-500/20 text-indigo-200' },
+                                          { label: '-6', title: 'Nhẹ hơn', delta: -6, cls: 'bg-cyan-500/20 text-cyan-200' },
+                                          { label: '-14', title: 'Nhẹ hơn hẳn', delta: -14, cls: 'bg-indigo-500/20 text-indigo-200' },
                                         ].map((opt) => (
                                           <button
                                             key={opt.label}
                                             type="button"
                                             title={opt.title}
-                                            onClick={() =>
-                                              applyRelativeEnergyComparison(
+                                            onClick={() => {
+                                              const res = recordSmartRelativeMood(
                                                 playingTrack,
-                                                nowMood.energy,
-                                                prevRefMood.energy,
-                                                opt.delta
-                                              )
-                                            }
+                                                prevRefTrack,
+                                                {
+                                                  energy: prevRefMood.energy,
+                                                  isManual: prevRefMood.isManual,
+                                                },
+                                                opt.delta,
+                                                nowCompareReason
+                                              );
+                                              setNowCompareToast(
+                                                res.mode === 'locked'
+                                                  ? `🔒 Chốt mốc: ${res.energy}/100`
+                                                  : `📝 Lưu Note (${opt.label}) tự học`
+                                              );
+                                            }}
                                             className={`py-1 rounded text-[9px] font-bold cursor-pointer hover:brightness-125 ${opt.cls}`}
                                           >
                                             {opt.label}
                                           </button>
                                         ))}
                                       </div>
+                                      {nowCompareToast && (
+                                        <div className="text-[9px] text-emerald-300 font-semibold">
+                                          {nowCompareToast}
+                                        </div>
+                                      )}
+                                      {nowMeta?.relativeMoodNotes && nowMeta.relativeMoodNotes.length > 0 && (
+                                        <div className="flex flex-wrap gap-1 pt-0.5">
+                                          {nowMeta.relativeMoodNotes.map((n) => (
+                                            <span
+                                              key={n.refKey}
+                                              className="inline-flex items-center gap-1 px-1 py-0.2 rounded bg-purple-500/15 border border-purple-400/25 text-[8px] text-purple-200"
+                                            >
+                                              {n.delta >= 0 ? `+${n.delta}` : n.delta} vs {n.refName}
+                                              {n.reason ? ` (${n.reason})` : ''}
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  removeRelativeMoodNote(playingTrack, n.refKey)
+                                                }
+                                                className="hover:text-rose-300 cursor-pointer font-bold"
+                                              >
+                                                ×
+                                              </button>
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
                                     </div>
                                   )}
                                 </div>
@@ -4576,10 +4867,13 @@ export function App() {
                                             key={opt.label}
                                             type="button"
                                             onClick={() => {
-                                              applyRelativeEnergyComparison(
+                                              recordSmartRelativeMood(
                                                 duelA,
-                                                mA.energy,
-                                                mB.energy,
+                                                duelB,
+                                                {
+                                                  energy: mB.energy,
+                                                  isManual: mB.isManual,
+                                                },
                                                 opt.delta
                                               );
                                               setSidebarDuelCount((c) => c + 1);

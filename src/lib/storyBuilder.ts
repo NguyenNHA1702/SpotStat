@@ -1,3 +1,4 @@
+import type { SpotifyTrackItem } from '../types/recap';
 import type { AudioAnalysisEntry, TrackEnergyShape } from '../types/spotify';
 import { getTrackAudioKey } from './audioWaveform';
 import {
@@ -6,7 +7,7 @@ import {
   isNonMusicalIdentityTag,
   normalizeGenreName,
 } from './genreOntology';
-import type { AnalyzedMixTrack } from './mixAnalysis';
+import { getTrackTags, type AnalyzedMixTrack } from './mixAnalysis';
 import {
   getTrackUserMeta,
   type StoryEmotion,
@@ -515,6 +516,100 @@ const KEYWORD_EMOTION_CUES: Array<{ emotion: StoryEmotion; re: RegExp }> = [
   },
 ];
 
+export interface EmotionCalibrationProfile {
+  sampleCount: number;
+  artistEmotions: Record<string, Partial<Record<StoryEmotion, number>>>;
+  genreEmotions: Record<string, Partial<Record<StoryEmotion, number>>>;
+}
+
+let activeEmotionCalibration: EmotionCalibrationProfile | null = null;
+
+export function setActiveEmotionCalibration(profile: EmotionCalibrationProfile | null): void {
+  activeEmotionCalibration = profile;
+}
+
+export function getActiveEmotionCalibration(): EmotionCalibrationProfile | null {
+  return activeEmotionCalibration;
+}
+
+/**
+ * Learns personal emotion priors per artist & musical genre from user-labeled track emotions.
+ */
+export function buildEmotionCalibrationProfile(
+  tracks: SpotifyTrackItem[],
+  artistGenresMap: Record<string, string[]>,
+  userMetaMap: Record<string, TrackUserMeta>
+): EmotionCalibrationProfile | null {
+  const artistCounts = new Map<string, { total: number; counts: Partial<Record<StoryEmotion, number>> }>();
+  const genreCounts = new Map<string, { total: number; counts: Partial<Record<StoryEmotion, number>> }>();
+  const seen = new Set<string>();
+  let sampleCount = 0;
+
+  for (const track of tracks) {
+    if (!track?.uri || seen.has(track.uri)) continue;
+    seen.add(track.uri);
+    const meta = getTrackUserMeta(track, userMetaMap);
+    const emos = meta?.emotions;
+    if (!emos || emos.length === 0) continue;
+    sampleCount += 1;
+
+    for (const a of track.artists ?? []) {
+      const k = a.name.trim().toLowerCase();
+      if (!k) continue;
+      const entry = artistCounts.get(k) ?? { total: 0, counts: {} };
+      entry.total += 1;
+      for (const emo of emos) {
+        entry.counts[emo] = (entry.counts[emo] ?? 0) + 1;
+      }
+      artistCounts.set(k, entry);
+    }
+
+    const tags = getTrackTags(track, artistGenresMap, meta);
+    const normTags = Array.from(
+      new Set(
+        tags
+          .filter((t) => !isNonMusicalIdentityTag(t))
+          .map((t) => normalizeGenreName(t) || t.trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    for (const tag of normTags) {
+      const entry = genreCounts.get(tag) ?? { total: 0, counts: {} };
+      entry.total += 1;
+      for (const emo of emos) {
+        entry.counts[emo] = (entry.counts[emo] ?? 0) + 1;
+      }
+      genreCounts.set(tag, entry);
+    }
+  }
+
+  if (sampleCount === 0) return null;
+
+  const artistEmotions: Record<string, Partial<Record<StoryEmotion, number>>> = {};
+  for (const [artist, { total, counts }] of artistCounts.entries()) {
+    if (total < 1) continue;
+    const weights: Partial<Record<StoryEmotion, number>> = {};
+    for (const [emo, hits] of Object.entries(counts) as Array<[StoryEmotion, number]>) {
+      const w = hits / (total + 1.5);
+      if (w >= 0.12) weights[emo] = Math.round(w * 1000) / 1000;
+    }
+    if (Object.keys(weights).length > 0) artistEmotions[artist] = weights;
+  }
+
+  const genreEmotions: Record<string, Partial<Record<StoryEmotion, number>>> = {};
+  for (const [genre, { total, counts }] of genreCounts.entries()) {
+    if (total < 2) continue;
+    const weights: Partial<Record<StoryEmotion, number>> = {};
+    for (const [emo, hits] of Object.entries(counts) as Array<[StoryEmotion, number]>) {
+      const w = hits / (total + 3);
+      if (w >= 0.12) weights[emo] = Math.round(w * 1000) / 1000;
+    }
+    if (Object.keys(weights).length > 0) genreEmotions[genre] = weights;
+  }
+
+  return { sampleCount, artistEmotions, genreEmotions };
+}
+
 /**
  * Estimates a track's emotional vector + contour shape from user labels, audio metrics, genres & title cues.
  */
@@ -633,8 +728,38 @@ export function inferTrackStoryProfile(
     }
   }
 
-  // 4) User-assigned Story Emotions override / strongly dominate
+  // 4) Personal Emotion Calibration (Artist + Genre priors learned from labeled tracks)
   const explicitEmotions = userMeta?.emotions ?? [];
+  if (explicitEmotions.length === 0 && activeEmotionCalibration && activeEmotionCalibration.sampleCount > 0) {
+    for (const a of item.track.artists ?? []) {
+      const k = a.name.trim().toLowerCase();
+      const artistW = activeEmotionCalibration.artistEmotions[k];
+      if (!artistW) continue;
+      for (const [emo, w] of Object.entries(artistW) as Array<[StoryEmotion, number]>) {
+        scores[emo] += w * 0.58;
+      }
+    }
+
+    let matchedGenreCount = 0;
+    const genreAccum: Partial<Record<StoryEmotion, number>> = {};
+    for (const rawTag of item.mood.tags) {
+      if (isNonMusicalIdentityTag(rawTag)) continue;
+      const g = normalizeGenreName(rawTag) || rawTag.toLowerCase();
+      const gw = activeEmotionCalibration.genreEmotions[g];
+      if (!gw) continue;
+      matchedGenreCount += 1;
+      for (const [emo, w] of Object.entries(gw) as Array<[StoryEmotion, number]>) {
+        genreAccum[emo] = (genreAccum[emo] ?? 0) + w;
+      }
+    }
+    if (matchedGenreCount > 0) {
+      for (const [emo, sumW] of Object.entries(genreAccum) as Array<[StoryEmotion, number]>) {
+        scores[emo] += (sumW / matchedGenreCount) * 0.36;
+      }
+    }
+  }
+
+  // 5) User-assigned Story Emotions override / strongly dominate
   if (explicitEmotions.length > 0) {
     for (const emo of ALL_STORY_EMOTIONS) {
       scores[emo] *= 0.45;

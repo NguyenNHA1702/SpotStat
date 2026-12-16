@@ -1,7 +1,7 @@
 import type { HistoryStats, TrackStatEntry } from '../types/history';
 import type { AudioAnalysisEntry } from '../types/spotify';
 import type { SpotifyTrackItem } from '../types/recap';
-import type { TrackUserMeta } from './userTrackMeta';
+import { getTrackMetaKey, type TrackUserMeta } from './userTrackMeta';
 import {
   getCanonicalDef,
   isNonMusicalIdentityTag,
@@ -176,14 +176,24 @@ const FORMAT_NEUTRAL_TAGS: Record<string, number> = {
   orchestral: 46,
 };
 
+export interface TrackNoteAnchor {
+  targetEnergy: number;
+  refName: string;
+  delta: number;
+  propagated: boolean; // true = anchored to a manual track directly or transitively
+  reason?: string | null;
+}
+
 export interface MoodCalibrationProfile {
   sampleCount: number;
+  noteCount: number;
   globalShift: number;
   lowBandShift: number;
   midBandShift: number;
   highBandShift: number;
   tagShifts: Record<string, number>;
   artistShifts: Record<string, number>;
+  trackNoteAnchors: Record<string, TrackNoteAnchor>;
   updatedAt: number;
 }
 
@@ -764,11 +774,11 @@ export function estimateTrackMood(
     energy += ((track.popularity - 50) / 50) * 2.5;
   }
 
-  // 5) Automatic Band-Localized Personal Calibration learned from user's manually rated tracks
+  // 5) Automatic Band-Localized Personal Calibration + Pairwise Note Propagation
   if (!options?.skipCalibration) {
     const calibration =
       options?.calibration !== undefined ? options.calibration : activeMoodCalibration;
-    if (calibration && calibration.sampleCount > 0) {
+    if (calibration && (calibration.sampleCount > 0 || calibration.noteCount > 0)) {
       let bandShift = 0;
       if (energy <= 45) {
         bandShift = calibration.lowBandShift;
@@ -812,7 +822,6 @@ export function estimateTrackMood(
         -14,
         Math.min(14, bandShift + tagShift * 0.6 + artistShift * 0.75)
       );
-      // Do not drag high-energy tracks down unless user explicitly calibrated high-band tracks downward
       if (energy >= 74 && calibration.highBandShift === 0 && artistShift === 0 && totalShift < 0) {
         totalShift = 0;
       }
@@ -820,10 +829,23 @@ export function estimateTrackMood(
       if (Math.abs(totalShift) >= 0.4) {
         energy += totalShift;
       }
-      if (Math.abs(totalShift) >= 1.5) {
+      if (Math.abs(totalShift) >= 1.5 && calibration.sampleCount > 0) {
         const roundedShift = Math.round(totalShift * 10) / 10;
         reasons.push(
           `Tự học từ ${calibration.sampleCount} bài đã cân (${roundedShift > 0 ? `+${roundedShift}` : roundedShift})`
+        );
+      }
+
+      const trackKey = getTrackMetaKey(track);
+      const noteAnchor = calibration.trackNoteAnchors?.[trackKey];
+      if (noteAnchor) {
+        const w = noteAnchor.propagated ? 0.85 : 0.65;
+        energy = noteAnchor.targetEnergy * w + energy * (1 - w);
+        const deltaStr = noteAnchor.delta >= 0 ? `+${noteAnchor.delta}` : `${noteAnchor.delta}`;
+        reasons.push(
+          noteAnchor.propagated
+            ? `Theo mốc "${noteAnchor.refName}" (${deltaStr})`
+            : `Note so "${noteAnchor.refName}" (${deltaStr})`
         );
       }
     }
@@ -865,6 +887,56 @@ export function estimateTrackMood(
   };
 }
 
+export interface CalibratedAnchorItem {
+  track: SpotifyTrackItem;
+  energy: number;
+  key: string;
+}
+
+export function findNearestCalibratedAnchors(
+  targetEnergy: number,
+  excludeKey: string,
+  tracks: SpotifyTrackItem[],
+  userMetaMap: Record<string, TrackUserMeta>
+): { lower: CalibratedAnchorItem | null; upper: CalibratedAnchorItem | null; totalManual: number } {
+  const seen = new Set<string>();
+  const calibrated: CalibratedAnchorItem[] = [];
+
+  for (const track of tracks) {
+    if (!track?.uri) continue;
+    const key = getTrackMetaKey(track);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const meta = userMetaMap[key] ?? userMetaMap[`${track.name.toLowerCase()}::${(track.artists ?? []).map((a) => a.name).join(', ').toLowerCase()}`];
+    if (!meta?.manualMood && typeof meta?.manualEnergy !== 'number') continue;
+
+    const energy =
+      typeof meta.manualEnergy === 'number'
+        ? Math.max(0, Math.min(100, Math.round(meta.manualEnergy * 10) / 10))
+        : meta.manualMood === 'peak'
+          ? 84
+          : meta.manualMood === 'chill'
+            ? 28
+            : 54;
+    if (key !== excludeKey) {
+      calibrated.push({ track, energy, key });
+    }
+  }
+
+  let lower: CalibratedAnchorItem | null = null;
+  let upper: CalibratedAnchorItem | null = null;
+  for (const item of calibrated) {
+    if (item.energy <= targetEnergy) {
+      if (!lower || item.energy > lower.energy) lower = item;
+    } else if (!upper || item.energy < upper.energy) {
+      upper = item;
+    }
+  }
+
+  return { lower, upper, totalManual: calibrated.length };
+}
+
 export function buildMoodCalibrationProfile(
   tracks: SpotifyTrackItem[],
   artistGenresMap: Record<string, string[]>,
@@ -874,6 +946,79 @@ export function buildMoodCalibrationProfile(
   getTrackUserMetaFn: (t: SpotifyTrackItem, m: Record<string, TrackUserMeta>) => TrackUserMeta | undefined,
   getTrackAudioKeyFn: (t: SpotifyTrackItem) => string
 ): MoodCalibrationProfile | null {
+  type IndexedTrack = {
+    track: SpotifyTrackItem;
+    key: string;
+    meta: TrackUserMeta | undefined;
+    tags: string[];
+    artists: string[];
+    isManual: boolean;
+    manualTarget: number | null;
+    rawEnergyCache?: number;
+  };
+
+  const byKey = new Map<string, IndexedTrack>();
+  const noteTargets = new Set<string>();
+  const noteRefs = new Set<string>();
+  let totalNotes = 0;
+
+  for (const track of tracks) {
+    if (!track?.uri) continue;
+    const key = getTrackMetaKey(track);
+    if (byKey.has(key)) continue;
+    const meta = getTrackUserMetaFn(track, userMetaMap);
+    const isManual = Boolean(meta?.manualMood || typeof meta?.manualEnergy === 'number');
+    const manualTarget = isManual
+      ? typeof meta?.manualEnergy === 'number'
+        ? Math.max(0, Math.min(100, meta.manualEnergy))
+        : meta?.manualMood === 'peak'
+          ? 84
+          : meta?.manualMood === 'chill'
+            ? 28
+            : 54
+      : null;
+
+    const rawTags = getTrackTags(track, artistGenresMap, meta);
+    const normTags = Array.from(
+      new Set(
+        rawTags
+          .filter((t) => !isNonMusicalIdentityTag(t))
+          .map((t) => normalizeGenreName(t) || t.trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    const artists = (track.artists ?? []).map((a) => a.name.trim().toLowerCase()).filter(Boolean);
+
+    if (meta?.relativeMoodNotes && meta.relativeMoodNotes.length > 0) {
+      noteTargets.add(key);
+      totalNotes += meta.relativeMoodNotes.length;
+      for (const note of meta.relativeMoodNotes) {
+        if (note.refKey) noteRefs.add(note.refKey);
+      }
+    }
+
+    byKey.set(key, {
+      track,
+      key,
+      meta,
+      tags: normTags,
+      artists,
+      isManual,
+      manualTarget,
+    });
+  }
+
+  const getRawEnergy = (item: IndexedTrack): number => {
+    if (typeof item.rawEnergyCache === 'number') return item.rawEnergyCache;
+    const rawTags = getTrackTags(item.track, artistGenresMap, item.meta);
+    const raw = estimateTrackMood(item.track, rawTags, getSkipMetrics(item.track, historyStats), {
+      audio: audioCache[getTrackAudioKeyFn(item.track)],
+      skipCalibration: true,
+    });
+    item.rawEnergyCache = raw.energy;
+    return raw.energy;
+  };
+
   const samples: Array<{
     rawEnergy: number;
     diff: number;
@@ -881,46 +1026,25 @@ export function buildMoodCalibrationProfile(
     tags: string[];
     artists: string[];
   }> = [];
-  const seen = new Set<string>();
 
-  for (const track of tracks) {
-    if (!track?.uri || seen.has(track.uri)) continue;
-    seen.add(track.uri);
-    const meta = getTrackUserMetaFn(track, userMetaMap);
-    if (!meta?.manualMood && typeof meta?.manualEnergy !== 'number') continue;
+  const anchoredEnergy = new Map<string, number>();
 
-    const target =
-      typeof meta.manualEnergy === 'number'
-        ? Math.max(0, Math.min(100, meta.manualEnergy))
-        : meta.manualMood === 'peak'
-          ? 84
-          : meta.manualMood === 'chill'
-            ? 28
-            : 54;
-    const weight = typeof meta.manualEnergy === 'number' ? 1.0 : 0.55;
-    const tags = getTrackTags(track, artistGenresMap, meta);
-    const raw = estimateTrackMood(track, tags, getSkipMetrics(track, historyStats), {
-      audio: audioCache[getTrackAudioKeyFn(track)],
-      skipCalibration: true,
-    });
-    const diff = Math.max(-35, Math.min(35, target - raw.energy));
+  for (const item of byKey.values()) {
+    if (!item.isManual || item.manualTarget === null) continue;
+    anchoredEnergy.set(item.key, item.manualTarget);
+    const weight = typeof item.meta?.manualEnergy === 'number' ? 1.0 : 0.55;
+    const rawEnergy = getRawEnergy(item);
+    const diff = Math.max(-35, Math.min(35, item.manualTarget - rawEnergy));
     samples.push({
-      rawEnergy: raw.energy,
+      rawEnergy,
       diff,
       weight,
-      tags: Array.from(
-        new Set(
-          tags
-            .filter((t) => !isNonMusicalIdentityTag(t))
-            .map((t) => normalizeGenreName(t) || t.trim().toLowerCase())
-            .filter(Boolean)
-        )
-      ),
-      artists: (track.artists ?? []).map((a) => a.name.trim().toLowerCase()).filter(Boolean),
+      tags: item.tags,
+      artists: item.artists,
     });
   }
 
-  if (samples.length === 0) return null;
+  if (samples.length === 0 && totalNotes === 0) return null;
 
   let lowSum = 0;
   let lowW = 0;
@@ -978,6 +1102,107 @@ export function buildMoodCalibrationProfile(
     }
   }
 
+  // 3-pass transitive propagation from manual anchors through relativeMoodNotes
+  const trackNoteAnchors: Record<string, TrackNoteAnchor> = {};
+  for (let pass = 0; pass < 3; pass++) {
+    let changed = false;
+    for (const key of noteTargets) {
+      const item = byKey.get(key);
+      if (!item || item.isManual || anchoredEnergy.has(key)) continue;
+      const notes = item.meta?.relativeMoodNotes ?? [];
+      const anchoredHits: Array<{ energy: number; refName: string; delta: number; reason?: string | null }> = [];
+      for (const n of notes) {
+        if (n.refKey === key) continue;
+        const refVal = anchoredEnergy.get(n.refKey);
+        if (typeof refVal === 'number') {
+          anchoredHits.push({
+            energy: Math.max(0, Math.min(100, refVal + n.delta)),
+            refName: n.refName,
+            delta: n.delta,
+            reason: n.reason,
+          });
+        }
+      }
+      if (anchoredHits.length > 0) {
+        const avgTarget =
+          Math.round((anchoredHits.reduce((a, b) => a + b.energy, 0) / anchoredHits.length) * 10) / 10;
+        const latest = anchoredHits[anchoredHits.length - 1];
+        anchoredEnergy.set(key, avgTarget);
+        trackNoteAnchors[key] = {
+          targetEnergy: avgTarget,
+          refName: latest.refName,
+          delta: latest.delta,
+          propagated: true,
+          reason: latest.reason ?? null,
+        };
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // Soft pairwise anchors + pairwise learning for notes referencing uncalibrated tracks
+  const addPairBias = (item: IndexedTrack, bias: number, w: number) => {
+    for (const tag of item.tags) {
+      const prev = tagAcc.get(tag) ?? { sum: 0, weight: 0, count: 0 };
+      prev.sum += bias * w;
+      prev.weight += w;
+      prev.count += 1;
+      tagAcc.set(tag, prev);
+    }
+    for (const artist of item.artists) {
+      const prev = artistAcc.get(artist) ?? { sum: 0, weight: 0 };
+      prev.sum += bias * w;
+      prev.weight += w;
+      artistAcc.set(artist, prev);
+    }
+  };
+
+  for (const key of noteTargets) {
+    const item = byKey.get(key);
+    if (!item || item.isManual) continue;
+    const notes = item.meta?.relativeMoodNotes ?? [];
+    if (notes.length === 0) continue;
+
+    const rawT = getRawEnergy(item);
+    if (!trackNoteAnchors[key]) {
+      const softVals: Array<{ energy: number; refName: string; delta: number; reason?: string | null }> = [];
+      for (const n of notes) {
+        if (n.refKey === key) continue;
+        const refItem = byKey.get(n.refKey);
+        if (!refItem) continue;
+        const rawRef = getRawEnergy(refItem);
+        const soft = Math.max(0, Math.min(100, rawT * 0.4 + Math.max(0, Math.min(100, rawRef + n.delta)) * 0.6));
+        softVals.push({ energy: soft, refName: n.refName, delta: n.delta, reason: n.reason });
+      }
+      if (softVals.length > 0) {
+        const avgSoft = Math.round((softVals.reduce((a, b) => a + b.energy, 0) / softVals.length) * 10) / 10;
+        const latest = softVals[softVals.length - 1];
+        trackNoteAnchors[key] = {
+          targetEnergy: avgSoft,
+          refName: latest.refName,
+          delta: latest.delta,
+          propagated: false,
+          reason: latest.reason ?? null,
+        };
+      }
+    }
+
+    // Feed pairwise residuals into global tag/artist learning
+    for (const n of notes) {
+      if (n.refKey === key) continue;
+      const refItem = byKey.get(n.refKey);
+      if (!refItem) continue;
+      const rawRef = getRawEnergy(refItem);
+      const actualRawDiff = rawT - rawRef;
+      const pairResidual = Math.max(-20, Math.min(20, (n.delta - actualRawDiff) * 0.5));
+      if (Math.abs(pairResidual) >= 1) {
+        addPairBias(item, pairResidual, 0.65);
+        addPairBias(refItem, -pairResidual, 0.65);
+      }
+    }
+  }
+
   // Only emit tag-level shifts when backed by >= 2 samples so 1 track cannot skew an entire genre
   const tagShifts: Record<string, number> = {};
   for (const [tag, { sum, weight, count }] of tagAcc.entries()) {
@@ -996,12 +1221,14 @@ export function buildMoodCalibrationProfile(
 
   return {
     sampleCount: samples.length,
+    noteCount: totalNotes,
     globalShift,
     lowBandShift,
     midBandShift,
     highBandShift,
     tagShifts,
     artistShifts,
+    trackNoteAnchors,
     updatedAt: Date.now(),
   };
 }

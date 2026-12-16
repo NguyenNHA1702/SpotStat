@@ -17,6 +17,22 @@ export type StoryEmotion =
   | 'mysterious'
   | 'playful';
 
+export interface MoodRelativeNote {
+  refKey: string;
+  refName: string;
+  delta: number; // target - ref (e.g. -14, -6, 0, +6, +14)
+  reason?: string | null;
+  createdAt: number;
+}
+
+export const MOOD_COMPARE_REASONS = [
+  'Điệp khúc bùng',
+  'Trống / Nhịp dồn',
+  'Bass nặng',
+  'Acoustic / Êm',
+  'Giọng đẩy cảm xúc',
+] as const;
+
 export interface TrackUserMeta {
   customTags: string[];
   manualMood?: ManualMoodBucket | null;
@@ -27,6 +43,7 @@ export interface TrackUserMeta {
   genreVerify?: GenreVerifyStatus | null; // User verdict: confirmed correct or needs review
   emotions?: StoryEmotion[] | null;
   energyShape?: TrackEnergyShape | null;
+  relativeMoodNotes?: MoodRelativeNote[] | null;
   updatedAt: number;
 }
 
@@ -93,6 +110,16 @@ export function saveTrackUserMeta(
         : prev.emotions ?? null,
     energyShape:
       update.energyShape !== undefined ? update.energyShape : prev.energyShape ?? null,
+    relativeMoodNotes:
+      update.relativeMoodNotes !== undefined
+        ? update.relativeMoodNotes && update.relativeMoodNotes.length > 0
+          ? Array.from(
+              new Map(
+                update.relativeMoodNotes.map((n) => [n.refKey, n])
+              ).values()
+            ).slice(-6)
+          : null
+        : prev.relativeMoodNotes ?? null,
     updatedAt: Date.now(),
   };
 
@@ -105,7 +132,8 @@ export function saveTrackUserMeta(
     nextEntry.ratingScore === null &&
     !nextEntry.genreVerify &&
     (!nextEntry.emotions || nextEntry.emotions.length === 0) &&
-    !nextEntry.energyShape
+    !nextEntry.energyShape &&
+    (!nextEntry.relativeMoodNotes || nextEntry.relativeMoodNotes.length === 0)
   ) {
     delete all[key];
   } else {
@@ -140,6 +168,7 @@ export function resetTrackUserMeta(options: {
       genreVerify: options.tags ? null : entry.genreVerify ?? null,
       emotions: options.mood ? null : entry.emotions ?? null,
       energyShape: options.mood ? null : entry.energyShape ?? null,
+      relativeMoodNotes: options.mood ? null : entry.relativeMoodNotes ?? null,
       updatedAt: Date.now(),
     };
     const isEmpty =
@@ -151,7 +180,8 @@ export function resetTrackUserMeta(options: {
       updated.ratingScore === null &&
       !updated.genreVerify &&
       (!updated.emotions || updated.emotions.length === 0) &&
-      !updated.energyShape;
+      !updated.energyShape &&
+      (!updated.relativeMoodNotes || updated.relativeMoodNotes.length === 0);
     if (!isEmpty) {
       next[key] = updated;
     }
@@ -217,6 +247,60 @@ export function applyRelativeEnergyComparison(
   saveTrackUserMeta(targetTrack, {
     manualEnergy: finalEnergy,
     manualMood,
+  });
+}
+
+export function recordSmartRelativeMood(
+  targetTrack: SpotifyTrackItem,
+  refTrack: SpotifyTrackItem,
+  refMood: { energy: number; isManual?: boolean },
+  delta: number,
+  reason?: string | null
+): { mode: 'locked' | 'noted'; energy: number } {
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+  const targetKey = getTrackMetaKey(targetTrack);
+  const refKey = getTrackMetaKey(refTrack);
+  const prevMeta = getTrackUserMeta(targetTrack);
+  const prevNotes = prevMeta?.relativeMoodNotes ?? [];
+
+  const nextNotes =
+    refKey === targetKey
+      ? prevNotes
+      : [
+          ...prevNotes.filter((n) => n.refKey !== refKey),
+          {
+            refKey,
+            refName: refTrack.name,
+            delta,
+            reason: reason ?? null,
+            createdAt: Date.now(),
+          },
+        ].slice(-6);
+
+  const estEnergy = Math.max(0, Math.min(100, round2(refMood.energy + delta)));
+  if (refMood.isManual === true) {
+    const manualMood: ManualMoodBucket =
+      estEnergy >= 68 ? 'peak' : estEnergy <= 42 ? 'chill' : 'mid';
+    saveTrackUserMeta(targetTrack, {
+      manualEnergy: estEnergy,
+      manualMood,
+      relativeMoodNotes: nextNotes,
+    });
+    return { mode: 'locked', energy: estEnergy };
+  }
+
+  saveTrackUserMeta(targetTrack, {
+    relativeMoodNotes: nextNotes,
+  });
+  return { mode: 'noted', energy: estEnergy };
+}
+
+export function removeRelativeMoodNote(targetTrack: SpotifyTrackItem, refKey: string): void {
+  const prevMeta = getTrackUserMeta(targetTrack);
+  const prevNotes = prevMeta?.relativeMoodNotes ?? [];
+  const nextNotes = prevNotes.filter((n) => n.refKey !== refKey);
+  saveTrackUserMeta(targetTrack, {
+    relativeMoodNotes: nextNotes.length > 0 ? nextNotes : null,
   });
 }
 

@@ -1086,6 +1086,7 @@ export function QueueMixerModal({
                 pool={filteredPool}
                 userMetaMap={userMetaMap}
                 audioCache={audioCache}
+                artistGenresMap={mergedGenresMap}
                 playingTrack={playingTrack}
                 blueprint={storyBlueprint}
                 onBlueprintChange={setStoryBlueprint}
