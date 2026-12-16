@@ -21,7 +21,11 @@ import {
 } from 'lucide-react';
 import type { SpotifyTrackItem } from '../types/recap';
 import type { AudioAnalysisEntry, TrackEnergyShape } from '../types/spotify';
-import { analyzeSingleTrackAudio, getTrackAudioKey } from '../lib/audioWaveform';
+import {
+  analyzeSingleTrackAudio,
+  analyzeTracksBatchAudio,
+  getTrackAudioKey,
+} from '../lib/audioWaveform';
 import type { AnalyzedMixTrack } from '../lib/mixAnalysis';
 import { formatDurationLong, formatMmSs } from '../lib/mixAnalysis';
 import {
@@ -36,6 +40,7 @@ import {
   STORY_EMOTION_OPTIONS,
   TRACK_SHAPE_OPTIONS,
   type StoryBlueprint,
+  type StoryCohesion,
   type StorySlotState,
 } from '../lib/storyBuilder';
 import {
@@ -336,7 +341,30 @@ export function StoryQueueBuilder({
   const [editingUri, setEditingUri] = useState<string | null>(null);
   const [draggedSlotIdx, setDraggedSlotIdx] = useState<number | null>(null);
   const [dragOverSlotIdx, setDragOverSlotIdx] = useState<number | null>(null);
+  const [batchScanProgress, setBatchScanProgress] = useState<{
+    done: number;
+    total: number;
+    trackName: string;
+  } | null>(null);
+  const batchAbortRef = useRef<AbortController | null>(null);
   const measuredAttemptRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      batchAbortRef.current?.abort();
+    };
+  }, []);
+
+  const poolV2Stats = useMemo(() => {
+    let v2 = 0;
+    let needsScan = 0;
+    for (const item of pool) {
+      const e = audioCache[getTrackAudioKey(item.track)];
+      if (e && e.dspVersion === 2) v2 += 1;
+      else needsScan += 1;
+    }
+    return { v2, needsScan };
+  }, [pool, audioCache]);
 
   const specs = useMemo(() => buildStorySlotSpecs(blueprint), [blueprint]);
 
@@ -366,6 +394,12 @@ export function StoryQueueBuilder({
       ? poolByUri.get(slots[safeActiveIdx + 1].trackUri!) ?? null
       : null;
 
+  const placedTracks = useMemo(() => {
+    return slots
+      .map((s) => (s.trackUri ? poolByUri.get(s.trackUri) ?? null : null))
+      .filter(Boolean) as AnalyzedMixTrack[];
+  }, [slots, poolByUri]);
+
   const recommendations = useMemo(() => {
     if (!activeSpec) return [];
     const excluded = new Set(usedUrisExcludingActive);
@@ -374,6 +408,7 @@ export function StoryQueueBuilder({
       excludedUris: excluded,
       prevItem: prevPlacedItem,
       nextItem: nextPlacedItem,
+      placedItems: placedTracks,
       userMetaMap,
       audioCache,
       limit: 5,
@@ -387,6 +422,7 @@ export function StoryQueueBuilder({
     activeSlot?.trackUri,
     prevPlacedItem,
     nextPlacedItem,
+    placedTracks,
     userMetaMap,
     audioCache,
     recOffset,
@@ -432,12 +468,6 @@ export function StoryQueueBuilder({
       })
       .slice(0, 30);
   }, [manualSearchOpen, manualQuery, pool, usedUrisExcludingActive]);
-
-  const placedTracks = useMemo(() => {
-    return slots
-      .map((s) => (s.trackUri ? poolByUri.get(s.trackUri) ?? null : null))
-      .filter(Boolean) as AnalyzedMixTrack[];
-  }, [slots, poolByUri]);
 
   const totalDurationMs = useMemo(
     () => placedTracks.reduce((sum, x) => sum + (x.track.duration_ms || 0), 0),
@@ -562,6 +592,39 @@ export function StoryQueueBuilder({
     }
   };
 
+  const handleToggleAct1Emotion = (emo: StoryEmotion) => {
+    const cur = blueprint.act1Emotions ?? [];
+    if (cur.includes(emo)) {
+      const next = cur.filter((x) => x !== emo);
+      onBlueprintChange({ ...blueprint, act1Emotions: next.length > 0 ? next : null });
+    } else if (cur.length < 2) {
+      onBlueprintChange({ ...blueprint, act1Emotions: [...cur, emo] });
+    } else {
+      onBlueprintChange({ ...blueprint, act1Emotions: [cur[1], emo] });
+    }
+  };
+
+  const handleBatchScanPool = async () => {
+    if (batchScanProgress) return;
+    const ctrl = new AbortController();
+    batchAbortRef.current = ctrl;
+    const estTotal = Math.min(40, poolV2Stats.needsScan);
+    setBatchScanProgress({ done: 0, total: estTotal, trackName: '' });
+    try {
+      await analyzeTracksBatchAudio(
+        pool.map((p) => p.track),
+        {
+          maxTracks: 40,
+          signal: ctrl.signal,
+          onProgress: (info) => setBatchScanProgress(info),
+        }
+      );
+    } finally {
+      batchAbortRef.current = null;
+      setBatchScanProgress(null);
+    }
+  };
+
   const arcMeta = CLIMAX_ARC_OPTIONS.find((a) => a.id === blueprint.climaxArc);
   const endingMeta = ENDING_OPTIONS.find((e) => e.id === blueprint.ending);
   const ratioMeta = ACT_RATIO_OPTIONS.find((r) => r.id === blueprint.actRatio);
@@ -616,21 +679,54 @@ export function StoryQueueBuilder({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setBlueprintOpen((v) => !v)}
-            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white cursor-pointer shrink-0"
-          >
-            {blueprintOpen ? (
-              <>
-                Thu gọn kịch bản <ChevronUp className="w-3.5 h-3.5" />
-              </>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {batchScanProgress ? (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-[10px] text-cyan-200 font-semibold">
+                <Waves className="w-3 h-3 animate-pulse" />
+                <span>
+                  Đo sóng {batchScanProgress.done}/{batchScanProgress.total}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => batchAbortRef.current?.abort()}
+                  className="px-1.5 py-0.2 rounded-full bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 font-bold cursor-pointer"
+                >
+                  Hủy
+                </button>
+              </div>
+            ) : poolV2Stats.needsScan > 0 ? (
+              <button
+                type="button"
+                onClick={() => void handleBatchScanPool()}
+                title={`Đo sóng âm DSP v2 tối đa 40 bài chưa quét (${poolV2Stats.v2}/${pool.length} đã chuẩn v2)`}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-[11px] font-bold text-cyan-200 cursor-pointer"
+              >
+                <Waves className="w-3 h-3" />
+                Quét sóng kho ({Math.min(40, poolV2Stats.needsScan)})
+              </button>
             ) : (
-              <>
-                ⚙ Sửa kịch bản <ChevronDown className="w-3.5 h-3.5" />
-              </>
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-semibold text-emerald-200">
+                <Waves className="w-3 h-3" />
+                {poolV2Stats.v2}/{pool.length} DSP v2
+              </span>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={() => setBlueprintOpen((v) => !v)}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white cursor-pointer"
+            >
+              {blueprintOpen ? (
+                <>
+                  Thu gọn kịch bản <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  ⚙ Sửa kịch bản <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {blueprintOpen && (
@@ -702,6 +798,42 @@ export function StoryQueueBuilder({
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="pt-1 space-y-1">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-zinc-400 font-semibold">
+                    Cảm xúc Act 1 khởi đầu (tùy chọn):
+                  </span>
+                  {blueprint.act1Emotions && blueprint.act1Emotions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onBlueprintChange({ ...blueprint, act1Emotions: null })}
+                      className="text-cyan-300 hover:underline cursor-pointer"
+                    >
+                      Theo Act 2
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {STORY_EMOTION_OPTIONS.map((emo) => {
+                    const active = Boolean(blueprint.act1Emotions?.includes(emo.id));
+                    return (
+                      <button
+                        key={emo.id}
+                        type="button"
+                        onClick={() => handleToggleAct1Emotion(emo.id)}
+                        className={`px-1.5 py-0.5 rounded-md border text-[9px] font-semibold cursor-pointer ${
+                          active
+                            ? emo.chipCls
+                            : 'bg-black/25 border-white/[0.06] text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {emo.icon} {emo.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="pt-1 space-y-1">
@@ -835,6 +967,35 @@ export function StoryQueueBuilder({
                     >
                       {blueprint.avoidRepeatArtist ? '✓ Tránh trùng ca sĩ' : 'Trùng ca sĩ: Bật'}
                     </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-zinc-400 pt-0.5">
+                    <span>Chất âm:</span>
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          { id: 'tight', label: 'Đồng nhất' },
+                          { id: 'balanced', label: 'Cân bằng' },
+                          { id: 'diverse', label: 'Đa dạng' },
+                        ] as Array<{ id: StoryCohesion; label: string }>
+                      ).map((c) => {
+                        const active = (blueprint.cohesion ?? 'balanced') === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => onBlueprintChange({ ...blueprint, cohesion: c.id })}
+                            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold cursor-pointer ${
+                              active
+                                ? 'bg-purple-500/25 border-purple-400/50 text-purple-200'
+                                : 'bg-black/30 border-white/10 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {c.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1099,15 +1260,44 @@ export function StoryQueueBuilder({
                                   {(tr.artists ?? []).map((a) => a.name).join(', ')} •{' '}
                                   <span className="text-cyan-300 font-bold">
                                     Mood {rec.item.mood.energy}/100
+                                  </span>{' '}
+                                  <span
+                                    className={
+                                      rec.item.mood.valenceLabel === 'Tươi sáng'
+                                        ? 'text-emerald-300'
+                                        : rec.item.mood.valenceLabel === 'U tối'
+                                          ? 'text-rose-300'
+                                          : 'text-zinc-400'
+                                    }
+                                  >
+                                    ({rec.item.mood.valenceLabel})
                                   </span>
                                   {rec.item.mood.bpm ? (
                                     ` • ${rec.item.mood.bpm} BPM`
-                                  ) : !audioCache[getTrackAudioKey(tr)] ? (
-                                    <span className="text-zinc-500"> • chưa đo sóng</span>
                                   ) : null}
+                                  {rec.item.mood.confidence === 'manual' ? (
+                                    <span className="text-amber-200"> • Tự gán</span>
+                                  ) : rec.item.mood.confidence === 'audio' ? (
+                                    <span className="text-cyan-400"> • Sóng âm</span>
+                                  ) : (
+                                    <span className="text-zinc-500"> • Chỉ theo tag</span>
+                                  )}
                                   {uMeta?.tier ? (
                                     <span className="text-amber-300 font-bold"> • Tier {uMeta.tier}</span>
                                   ) : null}
+                                </div>
+                                <div className="text-[9px] text-zinc-400 flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-cyan-200 font-semibold">
+                                    Lực {rec.breakdown.energyPct}%
+                                  </span>
+                                  <span>•</span>
+                                  <span className="text-purple-200 font-semibold">
+                                    Cảm {rec.breakdown.emotionPct}%
+                                  </span>
+                                  <span>•</span>
+                                  <span className="text-emerald-200 font-semibold">
+                                    Nối {rec.breakdown.transitionPct}%
+                                  </span>
                                 </div>
                                 <div className="flex flex-wrap gap-1">
                                   {rec.reasons.map((r) => (

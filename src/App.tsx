@@ -4129,7 +4129,7 @@ export function App() {
                                   <span className="text-zinc-300 font-semibold truncate">
                                     Mood:{' '}
                                     <span className="text-white font-bold">{nowMood.energy}/100</span>{' '}
-                                    ({nowMood.label})
+                                    ({nowMood.label} • {nowMood.valenceLabel})
                                     {nowMood.isManual
                                       ? ' • Khóa'
                                       : moodCalibration && moodCalibration.sampleCount > 0

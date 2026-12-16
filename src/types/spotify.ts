@@ -113,6 +113,7 @@ export interface SpotifyBridge {
     artistName: string;
   }) => Promise<{
     gainDb: number | null;
+    deezerBpm?: number | null;
     audioBase64: string | null;
     source: 'deezer' | 'itunes' | null;
   }>;
@@ -128,6 +129,16 @@ export interface AudioAnalysisEntry {
   zcr: number | null;
   gainDb: number | null;
   energyShape?: TrackEnergyShape | null;
+  /** DSP v2: Detected percussive transients/beats per second (0.3 - 10+) */
+  onsetRate?: number | null;
+  /** DSP v2: Sub & low-end energy ratio (< 220Hz), 0..1 */
+  bassRatio?: number | null;
+  /** DSP v2: High-frequency brightness/edge ratio (> 2.4kHz), 0..1 */
+  highRatio?: number | null;
+  /** DSP v2: 90th-10th percentile frame dB spread (macro dynamics) */
+  dynamicRangeDb?: number | null;
+  /** Version tag: 1 or undefined = legacy DSP, 2 = spectral bands + onset flux */
+  dspVersion?: 1 | 2;
   source: 'deezer' | 'itunes' | 'none';
   analyzedAt: number;
 }

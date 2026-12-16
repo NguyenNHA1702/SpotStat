@@ -91,6 +91,10 @@ function analyzeAudioBuffer(buf: AudioBuffer): {
   crestDb: number;
   zcr: number;
   energyShape: TrackEnergyShape;
+  onsetRate: number;
+  bassRatio: number;
+  highRatio: number;
+  dynamicRangeDb: number;
 } {
   const ch = buf.getChannelData(0);
   const len = ch.length;
@@ -100,10 +104,23 @@ function analyzeAudioBuffer(buf: AudioBuffer): {
   let peak = 0;
   let crossings = 0;
 
+  // Dual 1st-order IIR spectral band filters (<220Hz bass, >2.4kHz highs)
+  const dt = 1 / sr;
+  const rcLow = 1 / (2 * Math.PI * 220);
+  const alphaLow = dt / (rcLow + dt);
+  const rcHigh = 1 / (2 * Math.PI * 2400);
+  const alphaHigh = rcHigh / (rcHigh + dt);
+  let lpState = 0;
+  let hpState = 0;
+  let prevSample = 0;
+  let lowSq = 0;
+  let highSq = 0;
+
   // 20ms frames for onset envelope (50 Hz)
   const frameSize = Math.max(1, Math.round(sr * 0.02));
   const numFrames = Math.floor(len / frameSize);
   const env = new Float32Array(numFrames);
+  const frameDbs: number[] = [];
 
   for (let f = 0; f < numFrames; f++) {
     const start = f * frameSize;
@@ -115,11 +132,23 @@ function analyzeAudioBuffer(buf: AudioBuffer): {
       if (av > peak) peak = av;
       sumSq += v * v;
       frameSq += v * v;
+
+      lpState += alphaLow * (v - lpState);
+      lowSq += lpState * lpState;
+
+      hpState = alphaHigh * (hpState + v - prevSample);
+      prevSample = v;
+      highSq += hpState * hpState;
+
       if (idx > 0 && ((ch[idx - 1] >= 0 && v < 0) || (ch[idx - 1] < 0 && v >= 0))) {
         crossings += 1;
       }
     }
-    env[f] = Math.sqrt(frameSq / frameSize);
+    const frameRms = Math.sqrt(frameSq / frameSize);
+    env[f] = frameRms;
+    if (frameRms > 1e-4) {
+      frameDbs.push(20 * Math.log10(frameRms));
+    }
   }
 
   const rms = Math.sqrt(sumSq / Math.max(1, len));
@@ -129,31 +158,96 @@ function analyzeAudioBuffer(buf: AudioBuffer): {
   const zcr = Math.round((crossings / Math.max(1, len)) * 10000) / 10000;
   const bpm = estimateBpmFromEnvelope(env, sr / frameSize);
 
-  let energyShape: TrackEnergyShape = 'steady';
-  if (numFrames >= 20) {
-    const split = Math.max(1, Math.floor(numFrames * 0.4));
-    let firstSq = 0;
-    let lastSq = 0;
-    let envMean = 0;
-    let envMax = 0;
-    for (let f = 0; f < numFrames; f++) {
-      const e = env[f];
-      envMean += e;
-      if (e > envMax) envMax = e;
-      if (f < split) firstSq += e * e;
-      if (f >= numFrames - split) lastSq += e * e;
-    }
-    const firstRms = Math.sqrt(firstSq / split);
-    const lastRms = Math.sqrt(lastSq / split);
-    const meanVal = envMean / Math.max(1, numFrames);
-    const peakRatio = meanVal > 0 ? envMax / meanVal : 1;
+  const bassRatio = Math.round(Math.min(1, lowSq / Math.max(1e-9, sumSq)) * 1000) / 1000;
+  const highRatio = Math.round(Math.min(1, highSq / Math.max(1e-9, sumSq)) * 1000) / 1000;
 
-    if (lastRms > firstRms * 1.22) energyShape = 'rising';
-    else if (firstRms > lastRms * 1.22) energyShape = 'falling';
-    else if (peakRatio >= 2.6 && crestDb >= 9.5) energyShape = 'drop';
+  // Macro dynamic range: p90 - p10 across active 20ms frames
+  let dynamicRangeDb = crestDb;
+  if (frameDbs.length >= 10) {
+    frameDbs.sort((a, b) => a - b);
+    const p10 = frameDbs[Math.floor(frameDbs.length * 0.1)];
+    const p90 = frameDbs[Math.min(frameDbs.length - 1, Math.floor(frameDbs.length * 0.9))];
+    dynamicRangeDb = Math.round(Math.max(0, p90 - p10) * 10) / 10;
   }
 
-  return { bpm, rmsDb, crestDb, zcr, energyShape };
+  // Onset transient rate (beats/hits per second) from positive envelope flux
+  let onsetRate = 0;
+  if (numFrames >= 8) {
+    const flux = new Float32Array(numFrames);
+    let fluxSum = 0;
+    for (let f = 1; f < numFrames; f++) {
+      const df = env[f] - env[f - 1];
+      if (df > 0) {
+        flux[f] = df;
+        fluxSum += df;
+      }
+    }
+    const fluxMean = fluxSum / numFrames;
+    const thresh = Math.max(rms * 0.09, fluxMean * 2.15, 0.004);
+    let onsets = 0;
+    let lastOnsetFrame = -10;
+    for (let f = 1; f < numFrames - 1; f++) {
+      if (
+        f - lastOnsetFrame >= 4 &&
+        flux[f] >= thresh &&
+        flux[f] >= flux[f - 1] &&
+        flux[f] > flux[f + 1]
+      ) {
+        onsets += 1;
+        lastOnsetFrame = f;
+      }
+    }
+    const durationSec = Math.max(1, len / sr);
+    onsetRate = Math.round((onsets / durationSec) * 100) / 100;
+  }
+
+  // 4-quarter energy envelope shape
+  let energyShape: TrackEnergyShape = 'steady';
+  if (numFrames >= 20) {
+    const qLen = Math.max(1, Math.floor(numFrames / 4));
+    const qRms = [0, 0, 0, 0];
+    let envMean = 0;
+    let envMax = 0;
+    for (let q = 0; q < 4; q++) {
+      const qStart = q * qLen;
+      const qEnd = q === 3 ? numFrames : (q + 1) * qLen;
+      let qSq = 0;
+      for (let f = qStart; f < qEnd; f++) {
+        const e = env[f];
+        envMean += e;
+        if (e > envMax) envMax = e;
+        qSq += e * e;
+      }
+      qRms[q] = Math.sqrt(qSq / Math.max(1, qEnd - qStart));
+    }
+    const meanVal = envMean / Math.max(1, numFrames);
+    const peakRatio = meanVal > 0 ? envMax / meanVal : 1;
+    const q0 = qRms[0];
+    const q1 = qRms[1];
+    const q2 = qRms[2];
+    const q3 = qRms[3];
+
+    if (q3 > q0 * 1.22 && q2 >= q0 * 1.04) energyShape = 'rising';
+    else if (q0 > q3 * 1.22 && q1 >= q3 * 1.02) energyShape = 'falling';
+    else if (
+      Math.max(q2, q3) / Math.max(1e-5, Math.min(q0, q1)) >= 1.55 ||
+      (peakRatio >= 2.5 && crestDb >= 9.2)
+    ) {
+      energyShape = 'drop';
+    }
+  }
+
+  return {
+    bpm,
+    rmsDb,
+    crestDb,
+    zcr,
+    energyShape,
+    onsetRate,
+    bassRatio,
+    highRatio,
+    dynamicRangeDb,
+  };
 }
 
 export async function analyzeSingleTrackAudio(
@@ -169,17 +263,21 @@ export async function analyzeSingleTrackAudio(
       trackName: track.name,
       artistName,
     }),
-    new Promise<{ gainDb: null; audioBase64: null; source: null }>((resolve) =>
-      setTimeout(() => resolve({ gainDb: null, audioBase64: null, source: null }), 6000)
+    new Promise<{ gainDb: null; deezerBpm: null; audioBase64: null; source: null }>((resolve) =>
+      setTimeout(() => resolve({ gainDb: null, deezerBpm: null, audioBase64: null, source: null }), 6500)
     ),
   ]);
 
   let entry: AudioAnalysisEntry = {
-    bpm: null,
+    bpm:
+      typeof fetched.deezerBpm === 'number' && fetched.deezerBpm >= 45 && fetched.deezerBpm <= 230
+        ? fetched.deezerBpm
+        : null,
     rmsDb: null,
     crestDb: null,
     zcr: null,
     gainDb: fetched.gainDb,
+    dspVersion: 2,
     source: fetched.source ?? 'none',
     analyzedAt: Date.now(),
   };
@@ -191,16 +289,25 @@ export async function analyzeSingleTrackAudio(
         const ab = base64ToArrayBuffer(fetched.audioBase64);
         const decoded = await ctx.decodeAudioData(ab);
         const metrics = analyzeAudioBuffer(decoded);
+        const finalBpm =
+          typeof fetched.deezerBpm === 'number' && fetched.deezerBpm >= 45 && fetched.deezerBpm <= 230
+            ? fetched.deezerBpm
+            : metrics.bpm;
         entry = {
           ...entry,
-          bpm: metrics.bpm,
+          bpm: finalBpm,
           rmsDb: metrics.rmsDb,
           crestDb: metrics.crestDb,
           zcr: metrics.zcr,
           energyShape: metrics.energyShape,
+          onsetRate: metrics.onsetRate,
+          bassRatio: metrics.bassRatio,
+          highRatio: metrics.highRatio,
+          dynamicRangeDb: metrics.dynamicRangeDb,
+          dspVersion: 2,
         };
       } catch {
-        // Keep Deezer gainDb if decode fails
+        // Keep Deezer gainDb / BPM if decode fails
       }
     }
   }
@@ -209,6 +316,47 @@ export async function analyzeSingleTrackAudio(
   await bridge.saveAudioCache?.({ [key]: entry });
   window.dispatchEvent(new CustomEvent(AUDIO_EVENT));
   return entry;
+}
+
+export async function analyzeTracksBatchAudio(
+  tracks: SpotifyTrackItem[],
+  options?: {
+    maxTracks?: number;
+    signal?: AbortSignal;
+    onProgress?: (info: { done: number; total: number; trackName: string }) => void;
+  }
+): Promise<{ analyzed: number; skipped: number; failed: number }> {
+  const existing = await loadInitialAudioCache();
+  const maxTracks = options?.maxTracks ?? 40;
+  const targets = tracks
+    .filter((t) => {
+      const e = existing[getTrackAudioKey(t)];
+      return !e || (e.dspVersion ?? 1) < 2;
+    })
+    .slice(0, maxTracks);
+
+  let analyzed = 0;
+  let failed = 0;
+  const total = targets.length;
+  const skipped = Math.max(0, tracks.length - total);
+
+  for (let i = 0; i < targets.length; i++) {
+    if (options?.signal?.aborted) break;
+    const tr = targets[i];
+    options?.onProgress?.({ done: i, total, trackName: tr.name });
+    try {
+      const res = await analyzeSingleTrackAudio(tr);
+      if (res && res.source !== 'none') analyzed += 1;
+      else failed += 1;
+    } catch {
+      failed += 1;
+    }
+    if (i + 1 < targets.length && !options?.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  options?.onProgress?.({ done: total, total, trackName: '' });
+  return { analyzed, skipped, failed };
 }
 
 export async function loadInitialAudioCache(): Promise<Record<string, AudioAnalysisEntry>> {

@@ -182,7 +182,7 @@ function TrackPersonalTagMoodSection({
             title={mood.reasons.join(' • ')}
           >
             {mood.isManual ? '★ ' : ''}
-            {mood.label} ({mood.energy}/100)
+            {mood.label} ({mood.energy}/100) • {mood.valenceLabel}
           </span>
           <button
             type="button"
@@ -219,11 +219,26 @@ function TrackPersonalTagMoodSection({
               {typeof audio.rmsDb === 'number' ? `${audio.rmsDb} dBFS` : '—'}
             </strong>
           </span>
-          {typeof audio.zcr === 'number' && (
+          {typeof audio.onsetRate === 'number' ? (
+            <>
+              <span>•</span>
+              <span>
+                Nhịp dồn: <strong className="text-white">{audio.onsetRate.toFixed(1)}/s</strong>
+              </span>
+            </>
+          ) : typeof audio.zcr === 'number' ? (
             <>
               <span>•</span>
               <span>
                 Độ sáng sóng: <strong className="text-white">{Math.round(audio.zcr * 1000)}</strong>
+              </span>
+            </>
+          ) : null}
+          {typeof audio.bassRatio === 'number' && (
+            <>
+              <span>•</span>
+              <span>
+                Bass: <strong className="text-white">{Math.round(audio.bassRatio * 100)}%</strong>
               </span>
             </>
           )}

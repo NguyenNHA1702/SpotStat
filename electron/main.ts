@@ -1118,39 +1118,119 @@ ipcMain.handle('audio:save-cache', (_event, entries: Record<string, unknown>) =>
   writeJsonFile('track-audio-cache.json', merged);
 });
 
+function normalizePreviewMatchText(str: string): string {
+  return (str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scorePreviewCandidate(
+  queryTrack: string,
+  queryArtist: string,
+  candTitle: string,
+  candArtist: string
+): number {
+  const qt = normalizePreviewMatchText(queryTrack);
+  const qa = normalizePreviewMatchText(queryArtist);
+  const ct = normalizePreviewMatchText(candTitle);
+  const ca = normalizePreviewMatchText(candArtist);
+  let score = 0;
+
+  if (qt && ct === qt) score += 5;
+  else if (qt && (ct.includes(qt) || qt.includes(ct))) score += 3;
+  else if (qt) {
+    const qWords = qt.split(' ').filter((w) => w.length >= 2);
+    const hits = qWords.filter((w) => ct.includes(w)).length;
+    if (qWords.length > 0) score += (hits / qWords.length) * 2.5;
+  }
+
+  if (qa && ca) {
+    if (ca === qa || ca.includes(qa) || qa.includes(ca)) score += 4;
+    else {
+      const aWords = qa.split(' ').filter((w) => w.length >= 2);
+      const hits = aWords.filter((w) => ca.includes(w)).length;
+      if (aWords.length > 0) score += (hits / aWords.length) * 2.5;
+    }
+  }
+
+  // Penalize unrequested remixes, sped up, slowed, nightcore, live, or covers
+  const rawQ = `${queryTrack} ${queryArtist}`.toLowerCase();
+  const rawC = `${candTitle} ${candArtist}`.toLowerCase();
+  const variantFlags = ['remix', 'sped up', 'slowed', 'nightcore', 'cover', 'instrumental', 'karaoke', 'live'];
+  for (const flag of variantFlags) {
+    if (rawC.includes(flag) && !rawQ.includes(flag)) {
+      score -= 3.5;
+    }
+  }
+  return score;
+}
+
 ipcMain.handle(
   'audio:fetch-preview',
   async (_event, params: { trackName: string; artistName: string }) => {
     const cleanTrack = (params?.trackName ?? '').trim();
     const cleanArtist = (params?.artistName ?? '').trim();
     const q = `${cleanTrack} ${cleanArtist}`.trim();
-    if (!q) return { gainDb: null, audioBase64: null, source: null };
+    if (!q) return { gainDb: null, deezerBpm: null, audioBase64: null, source: null };
 
     let gainDb: number | null = null;
+    let deezerBpm: number | null = null;
     let previewUrl: string | null = null;
     let source: 'deezer' | 'itunes' | null = null;
 
     try {
       const dzSearchRes = await fetch(
-        `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=1`
+        `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=6`
       );
       if (dzSearchRes.ok) {
-        const dzJson = (await dzSearchRes.json()) as { data?: Array<{ id: number; preview?: string }> };
-        const first = dzJson.data?.[0];
-        if (first?.id) {
-          const dzTrackRes = await fetch(`https://api.deezer.com/track/${first.id}`);
-          if (dzTrackRes.ok) {
-            const tr = (await dzTrackRes.json()) as { gain?: number; preview?: string };
-            if (typeof tr.gain === 'number' && Number.isFinite(tr.gain)) {
-              gainDb = tr.gain;
+        const dzJson = (await dzSearchRes.json()) as {
+          data?: Array<{
+            id: number;
+            title?: string;
+            preview?: string;
+            artist?: { name?: string };
+          }>;
+        };
+        const candidates = (dzJson.data ?? []).filter((d) => d?.id);
+        if (candidates.length > 0) {
+          let best = candidates[0];
+          let bestScore = -999;
+          for (const c of candidates) {
+            const s =
+              scorePreviewCandidate(cleanTrack, cleanArtist, c.title ?? '', c.artist?.name ?? '') +
+              (c.preview ? 0.5 : 0);
+            if (s > bestScore) {
+              bestScore = s;
+              best = c;
             }
-            if (tr.preview) {
-              previewUrl = tr.preview;
+          }
+          if (best?.id && bestScore >= 1.5) {
+            const dzTrackRes = await fetch(`https://api.deezer.com/track/${best.id}`);
+            if (dzTrackRes.ok) {
+              const tr = (await dzTrackRes.json()) as {
+                gain?: number;
+                bpm?: number;
+                preview?: string;
+              };
+              if (typeof tr.gain === 'number' && Number.isFinite(tr.gain)) {
+                gainDb = tr.gain;
+              }
+              if (typeof tr.bpm === 'number' && Number.isFinite(tr.bpm) && tr.bpm >= 45 && tr.bpm <= 230) {
+                deezerBpm = Math.round(tr.bpm);
+              }
+              if (tr.preview) {
+                previewUrl = tr.preview;
+                source = 'deezer';
+              }
+            } else if (best.preview) {
+              previewUrl = best.preview;
               source = 'deezer';
             }
-          } else if (first.preview) {
-            previewUrl = first.preview;
-            source = 'deezer';
           }
         }
       }
@@ -1161,13 +1241,29 @@ ipcMain.handle(
     if (!previewUrl) {
       try {
         const itRes = await fetch(
-          `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=1`
+          `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=6`
         );
         if (itRes.ok) {
-          const itJson = (await itRes.json()) as { results?: Array<{ previewUrl?: string }> };
-          const url = itJson.results?.[0]?.previewUrl;
-          if (url) {
-            previewUrl = url;
+          const itJson = (await itRes.json()) as {
+            results?: Array<{ trackName?: string; artistName?: string; previewUrl?: string }>;
+          };
+          const candidates = (itJson.results ?? []).filter((r) => r.previewUrl);
+          let bestUrl: string | null = null;
+          let bestScore = -999;
+          for (const c of candidates) {
+            const s = scorePreviewCandidate(
+              cleanTrack,
+              cleanArtist,
+              c.trackName ?? '',
+              c.artistName ?? ''
+            );
+            if (s > bestScore) {
+              bestScore = s;
+              bestUrl = c.previewUrl ?? null;
+            }
+          }
+          if (bestUrl && bestScore >= 1.5) {
+            previewUrl = bestUrl;
             source = 'itunes';
           }
         }
@@ -1177,20 +1273,21 @@ ipcMain.handle(
     }
 
     if (!previewUrl) {
-      return { gainDb, audioBase64: null, source: null };
+      return { gainDb, deezerBpm, audioBase64: null, source: null };
     }
 
     try {
       const audioRes = await fetch(previewUrl);
-      if (!audioRes.ok) return { gainDb, audioBase64: null, source: null };
+      if (!audioRes.ok) return { gainDb, deezerBpm, audioBase64: null, source: null };
       const buf = Buffer.from(await audioRes.arrayBuffer());
       return {
         gainDb,
+        deezerBpm,
         audioBase64: buf.toString('base64'),
         source,
       };
     } catch {
-      return { gainDb, audioBase64: null, source: null };
+      return { gainDb, deezerBpm, audioBase64: null, source: null };
     }
   }
 );

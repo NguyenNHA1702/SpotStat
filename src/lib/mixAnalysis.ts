@@ -13,6 +13,7 @@ export type SkipFilterScope = 'all' | 'recent' | 'both';
 export type TagMatchMode = 'or' | 'and';
 export type MoodFlowMode = 'free' | 'continuous' | 'wave' | 'three_act' | 'contrast';
 export type MoodBucket = 'peak' | 'mid' | 'chill';
+export type MoodConfidence = 'manual' | 'audio' | 'tag_only';
 
 export interface SkipMetrics {
   stat?: TrackStatEntry;
@@ -27,6 +28,9 @@ export interface SkipMetrics {
 
 export interface TrackMoodProfile {
   energy: number; // 0..100
+  valence: number; // 0..100 (0 = U tối, 50 = Trung tính, 100 = Tươi sáng)
+  valenceLabel: string;
+  confidence: MoodConfidence;
   bucket: MoodBucket;
   label: string;
   tags: string[];
@@ -324,6 +328,163 @@ function hashStringUnit(str: string): number {
   return (h >>> 0) / 4294967296;
 }
 
+const DARK_VALENCE_GENRES = [
+  'death metal',
+  'black metal',
+  'dark ambient',
+  'doom',
+  'metalcore',
+  'nu metal',
+  'deathcore',
+  'emo',
+  'phonk',
+  'hardcore',
+  'industrial',
+  'goth',
+  'post-punk',
+  'trap',
+  'drill',
+  'breakcore',
+  'witch house',
+  'shoegaze',
+  'sad',
+];
+
+const BRIGHT_VALENCE_GENRES = [
+  'happy hardcore',
+  'kawaii',
+  'bubblegum',
+  'future funk',
+  'city pop',
+  'disco',
+  'funk',
+  'dance-pop',
+  'electro swing',
+  'bossa',
+  'tropical',
+  'comedy',
+  'j-pop',
+  'k-pop',
+  'indie pop',
+  'pop',
+  'afrobeat',
+];
+
+const DARK_TITLE_CUES = [
+  'sad',
+  'lonely',
+  'cry',
+  'tears',
+  'dark',
+  'dead',
+  'death',
+  'kill',
+  'hate',
+  'nightmare',
+  'pain',
+  'shadow',
+  'broken',
+  'blood',
+  'hell',
+  'goodbye',
+  'sorry',
+  'grief',
+  'void',
+  'buon',
+  'khoc',
+  'dau',
+  'co don',
+];
+
+const BRIGHT_TITLE_CUES = [
+  'happy',
+  'sun',
+  'shine',
+  'smile',
+  'party',
+  'dance',
+  'joy',
+  'lucky',
+  'bright',
+  'summer',
+  'celebrate',
+  'sparkle',
+  'yay',
+  'fun',
+  'vui',
+  'cuoi',
+  'nang',
+  'yeu',
+];
+
+function estimateTrackValence(
+  track: SpotifyTrackItem,
+  tags: string[],
+  energy: number,
+  audio?: AudioAnalysisEntry,
+  userMeta?: TrackUserMeta
+): { valence: number; valenceLabel: string } {
+  let v = 50;
+
+  // 1) Genre priors
+  let genreSum = 0;
+  let genreHits = 0;
+  for (const raw of tags) {
+    if (isNonMusicalIdentityTag(raw)) continue;
+    const t = raw.toLowerCase();
+    if (DARK_VALENCE_GENRES.some((kw) => t.includes(kw))) {
+      genreSum -= t.includes('dark') || t.includes('death') || t.includes('black') || t.includes('phonk') ? 22 : 13;
+      genreHits += 1;
+    } else if (BRIGHT_VALENCE_GENRES.some((kw) => t.includes(kw))) {
+      genreSum += t.includes('happy') || t.includes('kawaii') || t.includes('disco') || t.includes('funk') ? 19 : 11;
+      genreHits += 1;
+    }
+  }
+  if (genreHits > 0) {
+    v += Math.max(-26, Math.min(24, genreSum / genreHits));
+  }
+
+  // 2) Title/album lexical cues
+  const hay = `${track.name ?? ''} ${track.album?.name ?? ''}`.toLowerCase();
+  if (DARK_TITLE_CUES.some((cue) => hay.includes(cue))) v -= 10;
+  if (BRIGHT_TITLE_CUES.some((cue) => hay.includes(cue))) v += 10;
+
+  // 3) Subtle DSP v2 spectral hints
+  if (audio) {
+    if (typeof audio.bassRatio === 'number' && audio.bassRatio >= 0.42 && energy >= 66) {
+      v -= 6; // heavy low-end wall leans dark/intense
+    }
+    if (typeof audio.highRatio === 'number' && audio.highRatio >= 0.24 && energy >= 45 && energy <= 82) {
+      v += 5; // sparkly bright top-end without extreme distortion
+    }
+    if (typeof audio.rmsDb === 'number' && audio.rmsDb >= -9 && typeof audio.dynamicRangeDb === 'number' && audio.dynamicRangeDb <= 5.5) {
+      v -= 4; // brickwalled aggressive master
+    }
+  }
+
+  // 4) User emotion annotations take strong weight when present
+  const emos = userMeta?.emotions;
+  if (emos && emos.length > 0) {
+    let emoShift = 0;
+    for (const e of emos) {
+      if (e === 'uplifting') emoShift += 28;
+      else if (e === 'playful') emoShift += 25;
+      else if (e === 'romantic') emoShift += 11;
+      else if (e === 'heroic') emoShift += 9;
+      else if (e === 'dark') emoShift -= 28;
+      else if (e === 'angry') emoShift -= 26;
+      else if (e === 'sad') emoShift -= 23;
+      else if (e === 'mysterious') emoShift -= 14;
+      else if (e === 'nostalgic') emoShift -= 6;
+    }
+    v = 50 + (v - 50) * 0.35 + emoShift / emos.length;
+  }
+
+  const valence = Math.max(4, Math.min(96, Math.round(v * 10) / 10));
+  const valenceLabel = valence >= 62 ? 'Tươi sáng' : valence <= 38 ? 'U tối' : 'Trung tính';
+  return { valence, valenceLabel };
+}
+
 export function estimateTrackMood(
   track: SpotifyTrackItem,
   tags: string[],
@@ -351,8 +512,18 @@ export function estimateTrackMood(
       (manualScore >= 66 ? 'peak' : manualScore <= 42 ? 'chill' : 'mid');
     const label =
       bucket === 'peak' ? 'Cao trào' : bucket === 'chill' ? 'Trầm lắng' : 'Nhịp tươi';
+    const { valence, valenceLabel } = estimateTrackValence(
+      track,
+      tags,
+      manualScore,
+      audio,
+      userMeta
+    );
     return {
       energy: manualScore,
+      valence,
+      valenceLabel,
+      confidence: 'manual',
       bucket,
       label,
       tags,
@@ -449,15 +620,21 @@ export function estimateTrackMood(
     reasons.push(`Dạng thu âm: ${(musicalTags.length > 0 ? musicalTags : tags).slice(0, 2).join(', ')}`);
   }
 
-  // 2) Real 30s Audio Waveform + Deezer ReplayGain score (universal across all accounts)
+  // 2) Real 30s Audio Waveform (DSP v2 + v1 fallback) + Deezer ReplayGain
   let audioScore: number | null = null;
-  if (audio && (audio.rmsDb !== null || audio.gainDb !== null || audio.bpm !== null)) {
-    // Deezer ReplayGain: negative attenuation means LOUDER master (-12 dB = loud Metal/EDM, -4 dB = soft acoustic)
+  const hasDspV2 =
+    Boolean(audio) &&
+    audio?.dspVersion === 2 &&
+    typeof audio.onsetRate === 'number';
+  const hasAudioSignal = Boolean(
+    audio && (audio.rmsDb !== null || audio.gainDb !== null || audio.bpm !== null)
+  );
+
+  if (audio && hasAudioSignal) {
     const gainScore =
       typeof audio.gainDb === 'number'
         ? Math.max(16, Math.min(96, 56 + (-audio.gainDb - 7.5) * 6.5))
         : null;
-    // WebAudio RMS dBFS measured directly on 30s preview (-8 dBFS = loud, -14 = mid, -22 = quiet)
     const rmsScore =
       typeof audio.rmsDb === 'number'
         ? Math.max(16, Math.min(96, 58 + (audio.rmsDb + 14) * 4.8))
@@ -472,11 +649,11 @@ export function estimateTrackMood(
       loudScore = gainScore;
     }
 
-    // Continuous tempo scale (with octave half-time protection for loud >70 masters)
+    // Continuous tempo scale (with octave half-time protection for loud >68 masters)
     let tempoAdj = 0;
     if (typeof audio.bpm === 'number') {
       const effectiveBpm =
-        audio.bpm < 94 && loudScore >= 70 ? Math.min(188, audio.bpm * 2) : audio.bpm;
+        audio.bpm < 94 && loudScore >= 68 ? Math.min(188, audio.bpm * 2) : audio.bpm;
       if (effectiveBpm >= 115) {
         tempoAdj = Math.min(18, ((effectiveBpm - 115) / 80) * 18);
       } else if (effectiveBpm < 100) {
@@ -484,13 +661,30 @@ export function estimateTrackMood(
       }
     }
 
-    // Continuous waveform brightness (ZCR) & dynamic compression (Crest Factor)
     let textureAdj = 0;
-    if (typeof audio.zcr === 'number') {
-      textureAdj += Math.max(-10, Math.min(12, (audio.zcr - 0.06) * 135));
-    }
-    if (typeof audio.crestDb === 'number') {
-      textureAdj += Math.max(-8, Math.min(8, (11 - audio.crestDb) * 1.4));
+    if (hasDspV2 && typeof audio.onsetRate === 'number') {
+      // Transients / sec: ambient ~0.6, pop ~2.5, intense rock/EDM ~5+
+      const onsetAdj = Math.max(-10, Math.min(14, (audio.onsetRate - 2.3) * 4.5));
+      textureAdj += onsetAdj;
+      if (typeof audio.highRatio === 'number') {
+        textureAdj += Math.max(-5, Math.min(7, (audio.highRatio - 0.14) * 28));
+      }
+      if (typeof audio.bassRatio === 'number' && loudScore >= 52) {
+        textureAdj += Math.max(-3, Math.min(5, (audio.bassRatio - 0.25) * 14));
+      }
+      if (typeof audio.dynamicRangeDb === 'number') {
+        textureAdj += Math.max(-9, Math.min(8, (9.5 - audio.dynamicRangeDb) * 1.1));
+      } else if (typeof audio.crestDb === 'number') {
+        textureAdj += Math.max(-6, Math.min(6, (11 - audio.crestDb) * 1.1));
+      }
+    } else {
+      // Legacy DSP v1 fallback
+      if (typeof audio.zcr === 'number') {
+        textureAdj += Math.max(-10, Math.min(12, (audio.zcr - 0.06) * 135));
+      }
+      if (typeof audio.crestDb === 'number') {
+        textureAdj += Math.max(-8, Math.min(8, (11 - audio.crestDb) * 1.4));
+      }
     }
 
     audioScore = Math.max(12, Math.min(96, loudScore + tempoAdj + textureAdj));
@@ -498,21 +692,24 @@ export function estimateTrackMood(
     if (typeof audio.bpm === 'number') parts.push(`${audio.bpm} BPM`);
     if (typeof audio.gainDb === 'number') parts.push(`${audio.gainDb} dB`);
     else if (typeof audio.rmsDb === 'number') parts.push(`${audio.rmsDb} dBFS`);
-    reasons.push(`Sóng âm: ${parts.join(', ')}`);
+    if (hasDspV2 && typeof audio.onsetRate === 'number') {
+      parts.push(`Onset ${audio.onsetRate.toFixed(1)}/s`);
+    }
+    reasons.push(`Sóng âm${hasDspV2 ? ' v2' : ''}: ${parts.join(', ')}`);
   } else {
     reasons.push('Chưa đo sóng');
   }
 
   let energy: number;
   if (audioScore !== null && tagScores.length > 0) {
-    energy = audioScore * 0.68 + tagBase * 0.32;
+    const wAudio = hasDspV2 ? 0.74 : 0.68;
+    energy = audioScore * wAudio + tagBase * (1 - wAudio);
   } else if (audioScore !== null && formatScores.length > 0) {
     const formatAvg = formatScores.reduce((a, b) => a + b, 0) / formatScores.length;
-    energy = audioScore * 0.84 + formatAvg * 0.16;
+    energy = audioScore * 0.85 + formatAvg * 0.15;
   } else if (audioScore !== null) {
-    energy = audioScore * 0.85 + 54 * 0.15;
+    energy = audioScore * 0.86 + 54 * 0.14;
   } else {
-    // Apply subtle deterministic per-track spread so unscanned tracks with identical genres don't collapse to one exact score
     energy = tagScores.length > 0 || formatScores.length > 0 ? tagBase + jitter * 0.8 : tagBase;
   }
 
@@ -644,8 +841,20 @@ export function estimateTrackMood(
     label = 'Trầm lắng';
   }
 
+  const { valence, valenceLabel } = estimateTrackValence(
+    track,
+    tags,
+    energy,
+    audio,
+    userMeta
+  );
+  const confidence: MoodConfidence = hasAudioSignal ? 'audio' : 'tag_only';
+
   return {
     energy,
+    valence,
+    valenceLabel,
+    confidence,
     bucket,
     label,
     tags,

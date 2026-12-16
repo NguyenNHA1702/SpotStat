@@ -1,6 +1,11 @@
 import type { AudioAnalysisEntry, TrackEnergyShape } from '../types/spotify';
 import { getTrackAudioKey } from './audioWaveform';
-import { getCanonicalDef, isNonMusicalIdentityTag, normalizeGenreName } from './genreOntology';
+import {
+  getCanonicalDef,
+  getGenreParents,
+  isNonMusicalIdentityTag,
+  normalizeGenreName,
+} from './genreOntology';
 import type { AnalyzedMixTrack } from './mixAnalysis';
 import {
   getTrackUserMeta,
@@ -15,13 +20,16 @@ export type StoryEnding = 'happy' | 'sad' | 'bittersweet' | 'healing' | 'cliffha
 export type TransitionStyle = 'smooth' | 'dramatic';
 export type ActRatioPreset = 'classic' | 'slow_burn' | 'fast_hook';
 export type TierPreference = 'all' | 'prefer_sa' | 'only_sa';
+export type StoryCohesion = 'tight' | 'balanced' | 'diverse';
 
 export interface StoryBlueprint {
   climaxArc: ClimaxArc;
   preferredTrackShape: 'any' | TrackEnergyShape;
   coreEmotions: StoryEmotion[];
+  act1Emotions?: StoryEmotion[] | null;
   ending: StoryEnding;
   transitionStyle: TransitionStyle;
+  cohesion?: StoryCohesion;
   trackCount: number;
   actRatio: ActRatioPreset;
   tierPref: TierPreference;
@@ -34,6 +42,7 @@ export interface StorySlotSpec {
   act: 1 | 2 | 3;
   beatLabel: string;
   targetEnergy: number;
+  targetValence: number;
   targetEmotions: StoryEmotion[];
   desiredShape: 'any' | TrackEnergyShape;
   isActBoundary: boolean;
@@ -57,6 +66,11 @@ export interface ScoredStoryCandidate {
   rawScore: number;
   reasons: string[];
   profile: InferredStoryProfile;
+  breakdown: {
+    energyPct: number;
+    emotionPct: number;
+    transitionPct: number;
+  };
 }
 
 export const ALL_STORY_EMOTIONS: StoryEmotion[] = [
@@ -204,14 +218,34 @@ export const DEFAULT_STORY_BLUEPRINT: StoryBlueprint = {
   climaxArc: 'rising',
   preferredTrackShape: 'any',
   coreEmotions: ['heroic'],
+  act1Emotions: null,
   ending: 'happy',
   transitionStyle: 'smooth',
+  cohesion: 'balanced',
   trackCount: 12,
   actRatio: 'classic',
   tierPref: 'prefer_sa',
   avoidRepeatArtist: true,
   preferLowSkip: true,
 };
+
+const EMOTION_TARGET_VALENCE: Record<StoryEmotion, number> = {
+  uplifting: 84,
+  playful: 82,
+  romantic: 68,
+  heroic: 58,
+  nostalgic: 42,
+  mysterious: 32,
+  sad: 24,
+  angry: 20,
+  dark: 16,
+};
+
+function computeTargetValence(emotions: StoryEmotion[]): number {
+  if (!emotions || emotions.length === 0) return 54;
+  const sum = emotions.reduce((acc, e) => acc + (EMOTION_TARGET_VALENCE[e] ?? 50), 0);
+  return clamp100(sum / emotions.length);
+}
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -344,12 +378,18 @@ export function buildStorySlotSpecs(blueprint: StoryBlueprint): StorySlotSpec[] 
     }
 
     let targetEmotions: StoryEmotion[];
-    if (act === 1 || act === 2) {
+    if (act === 1) {
+      targetEmotions =
+        blueprint.act1Emotions && blueprint.act1Emotions.length > 0
+          ? [...blueprint.act1Emotions]
+          : [...core];
+    } else if (act === 2) {
       targetEmotions = [...core];
     } else {
       const endEmos = ENDING_EMOTIONS[blueprint.ending] ?? ['uplifting'];
       targetEmotions = actLocal >= 0.45 ? endEmos : Array.from(new Set([endEmos[0], ...core]));
     }
+    const targetValence = computeTargetValence(targetEmotions);
 
     let desiredShape: 'any' | TrackEnergyShape = blueprint.preferredTrackShape;
     if (desiredShape === 'any') {
@@ -380,6 +420,7 @@ export function buildStorySlotSpecs(blueprint: StoryBlueprint): StorySlotSpec[] 
       act,
       beatLabel,
       targetEnergy: clamp100(baseEnergy),
+      targetValence,
       targetEmotions,
       desiredShape,
       isActBoundary,
@@ -495,43 +536,75 @@ export function inferTrackStoryProfile(
   };
 
   const energy = item.mood.energy;
+  const valence = item.mood.valence;
   const bpm = item.mood.bpm ?? audio?.bpm ?? null;
   const zcr = audio?.zcr ?? null;
   const crestDb = audio?.crestDb ?? null;
+  const onsetRate = audio?.onsetRate ?? null;
+  const bassRatio = audio?.bassRatio ?? null;
 
-  // 1) Acoustic energy / tempo / texture signals (do not inject 'mysterious' onto every mellow track)
+  // 1) Acoustic energy, 2D valence, tempo & DSP v2 signals
   if (energy >= 74) {
-    scores.heroic += 0.34;
-    scores.angry += 0.28;
-    scores.playful += zcr !== null && zcr >= 0.08 ? 0.12 : 0.06;
-    scores.dark += 0.16;
+    scores.heroic += 0.32;
+    scores.angry += valence <= 48 ? 0.34 : 0.16;
+    scores.playful += zcr !== null && zcr >= 0.08 && valence >= 58 ? 0.18 : 0.05;
+    scores.dark += valence <= 44 ? 0.24 : 0.06;
   } else if (energy >= 52) {
-    scores.uplifting += 0.28;
-    scores.playful += 0.24;
+    scores.uplifting += valence >= 54 ? 0.32 : 0.14;
+    scores.playful += valence >= 58 ? 0.28 : 0.12;
     scores.romantic += 0.18;
   } else {
-    scores.sad += 0.32;
-    scores.nostalgic += 0.34;
-    scores.romantic += 0.22;
+    scores.sad += valence <= 48 ? 0.34 : 0.16;
+    scores.nostalgic += 0.32;
+    scores.romantic += valence >= 52 ? 0.26 : 0.16;
+  }
+
+  // Direct 2D valence shaping so bright & dark emotions never bleed into each other
+  if (valence >= 66) {
+    scores.uplifting += 0.24;
+    scores.playful += 0.2;
+    scores.romantic += 0.12;
+    scores.dark *= 0.55;
+    scores.angry *= 0.62;
+    scores.sad *= 0.65;
+  } else if (valence <= 34) {
+    scores.dark += 0.26;
+    scores.sad += energy < 60 ? 0.22 : 0.06;
+    scores.angry += energy >= 60 ? 0.24 : 0.06;
+    scores.uplifting *= 0.52;
+    scores.playful *= 0.48;
   }
 
   if (typeof bpm === 'number') {
     if (bpm >= 145) {
       scores.heroic += 0.15;
-      scores.angry += 0.14;
+      scores.angry += valence <= 50 ? 0.16 : 0.06;
     } else if (bpm >= 115 && bpm <= 134 && energy >= 52) {
-      scores.playful += 0.18;
-      scores.uplifting += 0.15;
+      scores.playful += valence >= 52 ? 0.18 : 0.08;
+      scores.uplifting += valence >= 52 ? 0.16 : 0.08;
     } else if (bpm <= 92) {
-      scores.sad += 0.18;
+      scores.sad += valence <= 52 ? 0.18 : 0.08;
       scores.nostalgic += 0.16;
       scores.romantic += 0.12;
     }
   }
 
-  if (typeof crestDb === 'number' && crestDb <= 8.0 && energy >= 66) {
+  if (typeof crestDb === 'number' && crestDb <= 8.0 && energy >= 66 && valence <= 54) {
     scores.angry += 0.14;
     scores.dark += 0.12;
+  }
+  if (typeof onsetRate === 'number') {
+    if (onsetRate >= 4.2 && energy >= 64) {
+      scores.heroic += 0.14;
+      scores.angry += valence <= 52 ? 0.16 : 0.05;
+    } else if (onsetRate <= 1.5 && energy <= 48) {
+      scores.sad += 0.12;
+      scores.nostalgic += 0.12;
+    }
+  }
+  if (typeof bassRatio === 'number' && bassRatio >= 0.42 && energy >= 62 && valence <= 56) {
+    scores.dark += 0.12;
+    scores.angry += 0.1;
   }
 
   // 2) Genre priors (skip non-musical identity tags)
@@ -613,11 +686,26 @@ function bpmClosenessScore(aBpm: number | null | undefined, bBpm: number | null 
 function sharedGenreBonus(a: AnalyzedMixTrack, b: AnalyzedMixTrack): number {
   const aTags = a.mood.tags.filter((t) => !isNonMusicalIdentityTag(t));
   const bTags = new Set(b.mood.tags.filter((t) => !isNonMusicalIdentityTag(t)));
-  return aTags.some((t) => bTags.has(t)) ? 1 : 0;
+  if (aTags.some((t) => bTags.has(t))) return 1;
+
+  // Family/parent match via genre ontology
+  const aFamilies = new Set<string>();
+  for (const t of aTags) {
+    const norm = normalizeGenreName(t) || t.toLowerCase();
+    for (const p of getGenreParents(norm)) aFamilies.add(p);
+  }
+  for (const t of bTags) {
+    const norm = normalizeGenreName(t) || t.toLowerCase();
+    if (aFamilies.has(norm)) return 0.65;
+    for (const p of getGenreParents(norm)) {
+      if (aFamilies.has(p)) return 0.65;
+    }
+  }
+  return 0;
 }
 
 /**
- * Scores a candidate track for a target Story slot considering neighboring tracks & blueprint rules.
+ * Scores a candidate track for a target Story slot considering neighboring tracks, valence contradiction veto, cohesion & blueprint rules.
  */
 export function scoreCandidateForSlot(
   item: AnalyzedMixTrack,
@@ -626,6 +714,7 @@ export function scoreCandidateForSlot(
   context: {
     prevItem?: AnalyzedMixTrack | null;
     nextItem?: AnalyzedMixTrack | null;
+    placedItems?: AnalyzedMixTrack[];
     userMeta?: TrackUserMeta;
     audio?: AudioAnalysisEntry;
   }
@@ -633,7 +722,7 @@ export function scoreCandidateForSlot(
   const profile = inferTrackStoryProfile(item, context.userMeta, context.audio);
   const reasons: string[] = [];
 
-  // 1) Energy Curve Match (35%)
+  // 1) Energy Curve Match (34%)
   const eDiff = Math.abs(item.mood.energy - spec.targetEnergy);
   let energyScore = clamp01(1 - eDiff / 44);
   if (spec.desiredShape !== 'any') {
@@ -649,19 +738,39 @@ export function scoreCandidateForSlot(
     reasons.push(`Khớp lực (${item.mood.energy}/${Math.round(spec.targetEnergy)})`);
   }
 
-  // 2) Emotion Match (30%)
+  // 2) Emotion & 2D Valence Match (32%) + Contradiction Veto Gate
   const targetEmos = spec.targetEmotions.length > 0 ? spec.targetEmotions : ['heroic' as StoryEmotion];
   const emoValues = targetEmos.map((e) => profile.emotions[e] ?? 0.15);
   const maxEmo = Math.max(...emoValues);
   const avgEmo = emoValues.reduce((s, v) => s + v, 0) / emoValues.length;
-  const emotionScore = clamp01(maxEmo * 0.72 + avgEmo * 0.28);
+  const emoVectorScore = clamp01(maxEmo * 0.72 + avgEmo * 0.28);
+  const valenceDist = Math.abs(item.mood.valence - spec.targetValence);
+  const valenceAlign = clamp01(1 - valenceDist / 72);
+  let emotionScore = clamp01(emoVectorScore * 0.72 + valenceAlign * 0.28);
+
+  const explicitMatchesTarget = Boolean(
+    context.userMeta?.emotions?.some((e) => targetEmos.includes(e))
+  );
+  let vetoMult = 1.0;
+  if (!explicitMatchesTarget) {
+    if (spec.targetValence <= 36 && item.mood.valence >= 65) {
+      vetoMult = 0.52;
+      emotionScore *= 0.62;
+      reasons.push('Lệch sắc thái (Tươi vs Tối)');
+    } else if (spec.targetValence >= 66 && item.mood.valence <= 32) {
+      vetoMult = 0.52;
+      emotionScore *= 0.62;
+      reasons.push('Lệch sắc thái (Tối vs Sáng)');
+    }
+  }
+
   const bestEmo = targetEmos.slice().sort((a, b) => profile.emotions[b] - profile.emotions[a])[0];
-  if (profile.emotions[bestEmo] >= 0.45) {
+  if (vetoMult === 1.0 && profile.emotions[bestEmo] >= 0.45) {
     const meta = getEmotionMeta(bestEmo);
     reasons.push(`${meta.icon} ${meta.shortLabel}`);
   }
 
-  // 3) Transition Fit with Previous & Next Neighbors (15%)
+  // 3) Transition Fit & Sonic Cohesion (16%)
   const neighbors = [context.prevItem, context.nextItem].filter(Boolean) as AnalyzedMixTrack[];
   let transitionScore = 0.65;
   if (neighbors.length > 0) {
@@ -672,12 +781,11 @@ export function scoreCandidateForSlot(
       const sameGenre = sharedGenreBonus(item, nb);
       if (blueprint.transitionStyle === 'smooth') {
         const smoothStep = clamp01(1 - Math.max(0, stepDiff - 8) / 36);
-        sumT += smoothStep * 0.6 + bpmSim * 0.25 + sameGenre * 0.15;
+        sumT += smoothStep * 0.58 + bpmSim * 0.25 + sameGenre * 0.17;
       } else {
-        // Dramatic: reward punchy contrasts at act boundaries or between scenes
         const contrastTarget = spec.isActBoundary ? 24 : 16;
         const dramaticStep = clamp01(1 - Math.abs(stepDiff - contrastTarget) / 32);
-        sumT += dramaticStep * 0.75 + bpmSim * 0.25;
+        sumT += dramaticStep * 0.72 + bpmSim * 0.22 + sameGenre * 0.06;
       }
     }
     transitionScore = sumT / neighbors.length;
@@ -692,14 +800,34 @@ export function scoreCandidateForSlot(
     }
   }
 
-  // 4) Personal Quality / Tier & Skip Fit (12%)
+  const placed = context.placedItems ?? [];
+  const cohesionMode = blueprint.cohesion ?? 'balanced';
+  if (placed.length > 0) {
+    const samplePlaced = placed.slice(-5);
+    const simSum = samplePlaced.reduce((acc, p) => acc + sharedGenreBonus(item, p), 0);
+    const avgSim = simSum / samplePlaced.length;
+    if (cohesionMode === 'tight') {
+      if (avgSim >= 0.45) {
+        transitionScore = clamp01(transitionScore + avgSim * 0.28);
+        if (reasons.length < 3) reasons.push('Đồng chất âm');
+      } else if (placed.length >= 2) {
+        transitionScore = clamp01(transitionScore - 0.15);
+      }
+    } else if (cohesionMode === 'balanced') {
+      transitionScore = clamp01(transitionScore + (avgSim - 0.25) * 0.14);
+    } else if (cohesionMode === 'diverse') {
+      transitionScore = clamp01(transitionScore + (0.6 - avgSim) * 0.14);
+    }
+  }
+
+  // 4) Personal Quality / Tier, Skip & Data Confidence (10%)
   let qualityScore = 0.55;
   const tier = context.userMeta?.tier;
   if (tier === 'S') {
-    qualityScore = 1.0;
+    qualityScore = 0.96;
     reasons.push('Tier S');
   } else if (tier === 'A') {
-    qualityScore = 0.88;
+    qualityScore = 0.86;
     reasons.push('Tier A');
   } else if (tier === 'B') {
     qualityScore = 0.68;
@@ -709,12 +837,19 @@ export function scoreCandidateForSlot(
     qualityScore = 0.2;
   }
   if (blueprint.tierPref === 'prefer_sa' && (tier === 'S' || tier === 'A')) {
-    qualityScore = Math.min(1, qualityScore + 0.1);
+    qualityScore = Math.min(1, qualityScore + 0.08);
+  }
+  if (item.mood.confidence === 'manual') {
+    qualityScore = clamp01(qualityScore + 0.06);
+  } else if (item.mood.confidence === 'audio') {
+    qualityScore = clamp01(qualityScore + 0.04);
+  } else {
+    qualityScore = clamp01(qualityScore - 0.05);
   }
   if (blueprint.preferLowSkip) {
     const skipPct = item.skip.recentPct ?? item.skip.allTimePct;
     if (typeof skipPct === 'number') {
-      if (skipPct <= 14) qualityScore = clamp01(qualityScore + 0.12);
+      if (skipPct <= 14) qualityScore = clamp01(qualityScore + 0.1);
       else if (skipPct >= 38) qualityScore = clamp01(qualityScore - 0.24);
     }
   }
@@ -729,19 +864,25 @@ export function scoreCandidateForSlot(
   }
 
   const rawScore =
-    energyScore * 0.35 +
-    emotionScore * 0.3 +
-    transitionScore * 0.15 +
-    qualityScore * 0.12 +
-    varietyScore * 0.08;
+    (energyScore * 0.34 +
+      emotionScore * 0.32 +
+      transitionScore * 0.16 +
+      qualityScore * 0.1 +
+      varietyScore * 0.08) *
+    vetoMult;
 
-  const matchPct = Math.max(15, Math.min(99, Math.round(rawScore * 100)));
+  const matchPct = Math.max(12, Math.min(99, Math.round(rawScore * 100)));
   return {
     item,
     matchPct,
     rawScore,
     reasons: reasons.slice(0, 3),
     profile,
+    breakdown: {
+      energyPct: Math.round(clamp01(energyScore) * 100),
+      emotionPct: Math.round(clamp01(emotionScore) * 100),
+      transitionPct: Math.round(clamp01(transitionScore) * 100),
+    },
   };
 }
 
@@ -756,6 +897,7 @@ export function recommendCandidatesForSlot(
     excludedUris: Set<string>;
     prevItem?: AnalyzedMixTrack | null;
     nextItem?: AnalyzedMixTrack | null;
+    placedItems?: AnalyzedMixTrack[];
     userMetaMap: Record<string, TrackUserMeta>;
     audioCache: Record<string, AudioAnalysisEntry>;
     limit?: number;
@@ -778,6 +920,7 @@ export function recommendCandidatesForSlot(
     scoreCandidateForSlot(item, spec, blueprint, {
       prevItem: options.prevItem,
       nextItem: options.nextItem,
+      placedItems: options.placedItems,
       userMeta: getTrackUserMeta(item.track, options.userMetaMap),
       audio: options.audioCache[getTrackAudioKey(item.track)],
     })
@@ -824,8 +967,13 @@ export function autoFillStorySlots(
   }));
 
   const used = new Set<string>();
+  const placedItems: AnalyzedMixTrack[] = [];
   for (const s of next) {
-    if (s.trackUri) used.add(s.trackUri);
+    if (s.trackUri) {
+      used.add(s.trackUri);
+      const it = byUri.get(s.trackUri);
+      if (it) placedItems.push(it);
+    }
   }
 
   for (let i = 0; i < next.length; i++) {
@@ -840,6 +988,7 @@ export function autoFillStorySlots(
       excludedUris: used,
       prevItem,
       nextItem,
+      placedItems,
       userMetaMap,
       audioCache,
       limit: options?.varietyJitter ? 3 : 1,
@@ -851,6 +1000,7 @@ export function autoFillStorySlots(
         : recs[0];
     next[i] = { ...next[i], trackUri: chosen.item.track.uri };
     used.add(chosen.item.track.uri);
+    placedItems.push(chosen.item);
   }
 
   return next;
