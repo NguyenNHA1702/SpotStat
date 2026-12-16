@@ -17,6 +17,8 @@ export type StoryEmotion =
   | 'mysterious'
   | 'playful';
 
+export type StoryRole = 'opener' | 'buildup' | 'climax' | 'dip' | 'ending';
+
 export interface MoodRelativeNote {
   refKey: string;
   refName: string;
@@ -43,6 +45,7 @@ export interface TrackUserMeta {
   genreVerify?: GenreVerifyStatus | null; // User verdict: confirmed correct or needs review
   emotions?: StoryEmotion[] | null;
   energyShape?: TrackEnergyShape | null;
+  storyRoles?: StoryRole[] | null;
   relativeMoodNotes?: MoodRelativeNote[] | null;
   updatedAt: number;
 }
@@ -110,6 +113,12 @@ export function saveTrackUserMeta(
         : prev.emotions ?? null,
     energyShape:
       update.energyShape !== undefined ? update.energyShape : prev.energyShape ?? null,
+    storyRoles:
+      update.storyRoles !== undefined
+        ? update.storyRoles && update.storyRoles.length > 0
+          ? Array.from(new Set(update.storyRoles))
+          : null
+        : prev.storyRoles ?? null,
     relativeMoodNotes:
       update.relativeMoodNotes !== undefined
         ? update.relativeMoodNotes && update.relativeMoodNotes.length > 0
@@ -133,6 +142,7 @@ export function saveTrackUserMeta(
     !nextEntry.genreVerify &&
     (!nextEntry.emotions || nextEntry.emotions.length === 0) &&
     !nextEntry.energyShape &&
+    (!nextEntry.storyRoles || nextEntry.storyRoles.length === 0) &&
     (!nextEntry.relativeMoodNotes || nextEntry.relativeMoodNotes.length === 0)
   ) {
     delete all[key];
@@ -168,6 +178,7 @@ export function resetTrackUserMeta(options: {
       genreVerify: options.tags ? null : entry.genreVerify ?? null,
       emotions: options.mood ? null : entry.emotions ?? null,
       energyShape: options.mood ? null : entry.energyShape ?? null,
+      storyRoles: options.mood ? null : entry.storyRoles ?? null,
       relativeMoodNotes: options.mood ? null : entry.relativeMoodNotes ?? null,
       updatedAt: Date.now(),
     };
@@ -181,6 +192,7 @@ export function resetTrackUserMeta(options: {
       !updated.genreVerify &&
       (!updated.emotions || updated.emotions.length === 0) &&
       !updated.energyShape &&
+      (!updated.storyRoles || updated.storyRoles.length === 0) &&
       (!updated.relativeMoodNotes || updated.relativeMoodNotes.length === 0);
     if (!isEmpty) {
       next[key] = updated;

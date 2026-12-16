@@ -112,6 +112,7 @@ import {
   inferTrackStoryProfile,
   setActiveEmotionCalibration,
   STORY_EMOTION_OPTIONS,
+  STORY_ROLE_OPTIONS,
 } from './lib/storyBuilder';
 import {
   analyzeSingleTrackAudio,
@@ -127,6 +128,7 @@ import {
   saveTrackUserMeta,
   useTrackUserMetaMap,
   type StoryEmotion,
+  type StoryRole,
   type TrackTier,
 } from './lib/userTrackMeta';
 
@@ -4483,6 +4485,39 @@ export function App() {
                                                 }`}
                                               >
                                                 {emo.icon} {emo.shortLabel}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                        <div className="pt-1 border-t border-white/[0.06] flex flex-wrap items-center gap-1">
+                                          <span className="text-[8px] text-zinc-500 font-semibold mr-0.5">
+                                            Vai trò 3-Act:
+                                          </span>
+                                          {STORY_ROLE_OPTIONS.map((role) => {
+                                            const active = Boolean(
+                                              nowMeta?.storyRoles?.includes(role.id)
+                                            );
+                                            return (
+                                              <button
+                                                key={role.id}
+                                                type="button"
+                                                title={role.desc}
+                                                onClick={() => {
+                                                  const cur = nowMeta?.storyRoles ?? [];
+                                                  const next: StoryRole[] = cur.includes(role.id)
+                                                    ? cur.filter((r) => r !== role.id)
+                                                    : [...cur, role.id].slice(-2);
+                                                  saveTrackUserMeta(playingTrack, {
+                                                    storyRoles: next.length > 0 ? next : null,
+                                                  });
+                                                }}
+                                                className={`px-1.5 py-0.2 rounded-full border text-[8px] font-semibold cursor-pointer ${
+                                                  active
+                                                    ? role.chipCls
+                                                    : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:text-white'
+                                                }`}
+                                              >
+                                                {role.icon} {role.shortLabel}
                                               </button>
                                             );
                                           })}

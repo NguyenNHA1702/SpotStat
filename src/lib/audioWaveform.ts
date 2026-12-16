@@ -322,12 +322,13 @@ export async function analyzeTracksBatchAudio(
   tracks: SpotifyTrackItem[],
   options?: {
     maxTracks?: number;
+    concurrency?: number;
     signal?: AbortSignal;
     onProgress?: (info: { done: number; total: number; trackName: string }) => void;
   }
 ): Promise<{ analyzed: number; skipped: number; failed: number }> {
   const existing = await loadInitialAudioCache();
-  const maxTracks = options?.maxTracks ?? 40;
+  const maxTracks = options?.maxTracks ?? tracks.length;
   const targets = tracks
     .filter((t) => {
       const e = existing[getTrackAudioKey(t)];
@@ -337,25 +338,39 @@ export async function analyzeTracksBatchAudio(
 
   let analyzed = 0;
   let failed = 0;
+  let completed = 0;
+  let nextIdx = 0;
   const total = targets.length;
   const skipped = Math.max(0, tracks.length - total);
+  const concurrency = Math.max(1, Math.min(4, options?.concurrency ?? 3));
 
-  for (let i = 0; i < targets.length; i++) {
-    if (options?.signal?.aborted) break;
-    const tr = targets[i];
-    options?.onProgress?.({ done: i, total, trackName: tr.name });
-    try {
-      const res = await analyzeSingleTrackAudio(tr);
-      if (res && res.source !== 'none') analyzed += 1;
-      else failed += 1;
-    } catch {
-      failed += 1;
+  const worker = async () => {
+    while (!options?.signal?.aborted) {
+      const idx = nextIdx++;
+      if (idx >= total) break;
+      const tr = targets[idx];
+      options?.onProgress?.({ done: completed, total, trackName: tr.name });
+      try {
+        const res = await analyzeSingleTrackAudio(tr);
+        if (res && res.source !== 'none') analyzed += 1;
+        else failed += 1;
+      } catch {
+        failed += 1;
+      }
+      completed += 1;
+      options?.onProgress?.({ done: completed, total, trackName: tr.name });
+      if (!options?.signal?.aborted && nextIdx < total) {
+        await new Promise((r) => setTimeout(r, 80));
+      }
     }
-    if (i + 1 < targets.length && !options?.signal?.aborted) {
-      await new Promise((r) => setTimeout(r, 150));
-    }
+  };
+
+  if (total > 0) {
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, total) }, () => worker())
+    );
   }
-  options?.onProgress?.({ done: total, total, trackName: '' });
+  options?.onProgress?.({ done: completed, total, trackName: '' });
   return { analyzed, skipped, failed };
 }
 

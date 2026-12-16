@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRightLeft,
+  Bookmark,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -45,12 +47,16 @@ import {
   CLIMAX_ARC_OPTIONS,
   ENDING_OPTIONS,
   getEmotionMeta,
+  getStoryRoleMeta,
   inferTrackStoryProfile,
   recommendCandidatesForSlot,
+  scoreCandidateForSlot,
   STORY_EMOTION_OPTIONS,
+  STORY_ROLE_OPTIONS,
   TRACK_SHAPE_OPTIONS,
   type StoryBlueprint,
   type StoryCohesion,
+  type StoryRole,
   type StorySlotState,
 } from '../lib/storyBuilder';
 import {
@@ -650,6 +656,37 @@ function InlineTrackQuickRate({
           </form>
         </div>
       </div>
+
+      {/* Row 5: Persistent Story Role Tags */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+        <span className="text-zinc-400 font-semibold">Vai trò trong truyện:</span>
+        <div className="flex flex-wrap items-center gap-1">
+          {STORY_ROLE_OPTIONS.map((role) => {
+            const active = Boolean(userMeta?.storyRoles?.includes(role.id));
+            return (
+              <button
+                key={role.id}
+                type="button"
+                title={role.desc}
+                onClick={() => {
+                  const cur = userMeta?.storyRoles ?? [];
+                  const next = cur.includes(role.id)
+                    ? cur.filter((r) => r !== role.id)
+                    : [...cur, role.id].slice(-2);
+                  saveTrackUserMeta(track, { storyRoles: next.length > 0 ? next : null });
+                }}
+                className={`px-1.5 py-0.5 rounded-full border text-[9px] font-semibold cursor-pointer ${
+                  active
+                    ? role.chipCls
+                    : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:text-white'
+                }`}
+              >
+                {role.icon} {role.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }
@@ -671,8 +708,12 @@ export function StoryQueueBuilder({
   const [blueprintOpen, setBlueprintOpen] = useState(true);
   const [activeSlotIdx, setActiveSlotIdx] = useState(0);
   const [recOffset, setRecOffset] = useState(0);
-  const [manualSearchOpen, setManualSearchOpen] = useState(false);
+  const [candidateTab, setCandidateTab] = useState<'recommend' | 'tray' | 'search'>('recommend');
   const [manualQuery, setManualQuery] = useState('');
+  const [onlyScannedFilter, setOnlyScannedFilter] = useState(false);
+  const [pinnedUris, setPinnedUris] = useState<string[]>([]);
+  const [recentReviewedUris, setRecentReviewedUris] = useState<string[]>([]);
+  const [assignPickerUri, setAssignPickerUri] = useState<string | null>(null);
   const [editingUri, setEditingUri] = useState<string | null>(null);
   const [draggedSlotIdx, setDraggedSlotIdx] = useState<number | null>(null);
   const [dragOverSlotIdx, setDragOverSlotIdx] = useState<number | null>(null);
@@ -758,6 +799,7 @@ export function StoryQueueBuilder({
       prevItem: prevPlacedItem,
       nextItem: nextPlacedItem,
       placedItems: placedTracks,
+      onlyMeasuredOrManual: onlyScannedFilter,
       userMetaMap,
       audioCache,
       limit: 5,
@@ -772,6 +814,7 @@ export function StoryQueueBuilder({
     prevPlacedItem,
     nextPlacedItem,
     placedTracks,
+    onlyScannedFilter,
     userMetaMap,
     audioCache,
     recOffset,
@@ -779,6 +822,7 @@ export function StoryQueueBuilder({
 
   // Background-measure up to 3 unmeasured recommended tracks so visible cards upgrade to real BPM/RMS/ReplayGain scores
   useEffect(() => {
+    if (batchScanProgress) return;
     const missing = recommendations
       .filter((r) => {
         const key = getTrackAudioKey(r.item.track);
@@ -800,10 +844,10 @@ export function StoryQueueBuilder({
     return () => {
       cancelled = true;
     };
-  }, [recommendations, audioCache]);
+  }, [recommendations, audioCache, batchScanProgress]);
 
   const manualCandidates = useMemo(() => {
-    if (!manualSearchOpen) return [];
+    if (candidateTab !== 'search') return [];
     const q = manualQuery.trim().toLowerCase();
     return pool
       .filter((item) => {
@@ -816,7 +860,42 @@ export function StoryQueueBuilder({
         );
       })
       .slice(0, 30);
-  }, [manualSearchOpen, manualQuery, pool, usedUrisExcludingActive]);
+  }, [candidateTab, manualQuery, pool, usedUrisExcludingActive]);
+
+  const trayItems = useMemo(() => {
+    const pinnedSet = new Set(pinnedUris);
+    const orderedUris = Array.from(new Set([...pinnedUris, ...recentReviewedUris]));
+    const items: Array<{ item: AnalyzedMixTrack; pinned: boolean; matchPct: number | null }> = [];
+    for (const uri of orderedUris) {
+      if (usedUrisExcludingActive.has(uri) || activeSlot?.trackUri === uri) continue;
+      const item = poolByUri.get(uri);
+      if (!item) continue;
+      const score = activeSpec
+        ? scoreCandidateForSlot(item, activeSpec, blueprint, {
+            prevItem: prevPlacedItem,
+            nextItem: nextPlacedItem,
+            placedItems: placedTracks,
+            userMeta: getTrackUserMeta(item.track, userMetaMap),
+            audio: audioCache[getTrackAudioKey(item.track)],
+          }).matchPct
+        : null;
+      items.push({ item, pinned: pinnedSet.has(uri), matchPct: score });
+    }
+    return items;
+  }, [
+    pinnedUris,
+    recentReviewedUris,
+    usedUrisExcludingActive,
+    activeSlot?.trackUri,
+    poolByUri,
+    activeSpec,
+    blueprint,
+    prevPlacedItem,
+    nextPlacedItem,
+    placedTracks,
+    userMetaMap,
+    audioCache,
+  ]);
 
   const totalDurationMs = useMemo(
     () => placedTracks.reduce((sum, x) => sum + (x.track.duration_ms || 0), 0),
@@ -885,6 +964,55 @@ export function StoryQueueBuilder({
     }
   };
 
+  const recordReviewed = (uri: string) => {
+    setRecentReviewedUris((prev) => [uri, ...prev.filter((u) => u !== uri)].slice(0, 14));
+  };
+
+  const togglePinned = (uri: string) => {
+    setPinnedUris((prev) =>
+      prev.includes(uri) ? prev.filter((u) => u !== uri) : [uri, ...prev]
+    );
+  };
+
+  const findBestSlotForRole = (role: StoryRole): number => {
+    const emptyMatching = specs.findIndex(
+      (sp, idx) => sp.role === role && !slots[idx]?.trackUri
+    );
+    if (emptyMatching !== -1) return emptyMatching;
+    const anyMatching = specs.findIndex((sp) => sp.role === role);
+    if (anyMatching !== -1) return anyMatching;
+    if (role === 'opener') return 0;
+    if (role === 'ending') return Math.max(0, specs.length - 1);
+    return Math.floor(specs.length / 2);
+  };
+
+  const assignTrackToRoleOrSlot = (
+    track: SpotifyTrackItem,
+    targetSlotIdx: number,
+    tagRole?: StoryRole,
+    stayOnCurrentSlot = true
+  ) => {
+    if (targetSlotIdx < 0 || targetSlotIdx >= slots.length) return;
+    if (tagRole) {
+      const meta = getTrackUserMeta(track, userMetaMap);
+      const cur = meta?.storyRoles ?? [];
+      if (!cur.includes(tagRole)) {
+        saveTrackUserMeta(track, { storyRoles: [...cur, tagRole].slice(-2) });
+      }
+    }
+    const next = slots.map((s, idx) => {
+      if (idx === targetSlotIdx) return { ...s, trackUri: track.uri, locked: true };
+      if (s.trackUri === track.uri) return { ...s, trackUri: null, locked: false };
+      return s;
+    });
+    onSlotsChange(next);
+    setAssignPickerUri(null);
+    if (!stayOnCurrentSlot) {
+      setActiveSlotIdx(targetSlotIdx);
+      setRecOffset(0);
+    }
+  };
+
   const handleAutoFill = (replaceUnlocked: boolean) => {
     const filled = autoFillStorySlots(
       pool,
@@ -893,7 +1021,11 @@ export function StoryQueueBuilder({
       blueprint,
       userMetaMap,
       audioCache,
-      { replaceUnlocked, varietyJitter: replaceUnlocked }
+      {
+        replaceUnlocked,
+        varietyJitter: replaceUnlocked,
+        onlyMeasuredOrManual: onlyScannedFilter,
+      }
     );
     onSlotsChange(filled);
   };
@@ -957,13 +1089,13 @@ export function StoryQueueBuilder({
     if (batchScanProgress) return;
     const ctrl = new AbortController();
     batchAbortRef.current = ctrl;
-    const estTotal = Math.min(40, poolV2Stats.needsScan);
-    setBatchScanProgress({ done: 0, total: estTotal, trackName: '' });
+    setBatchScanProgress({ done: 0, total: poolV2Stats.needsScan, trackName: '' });
     try {
       await analyzeTracksBatchAudio(
         pool.map((p) => p.track),
         {
-          maxTracks: 40,
+          maxTracks: pool.length,
+          concurrency: 3,
           signal: ctrl.signal,
           onProgress: (info) => setBatchScanProgress(info),
         }
@@ -1030,28 +1162,29 @@ export function StoryQueueBuilder({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {batchScanProgress ? (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-[10px] text-cyan-200 font-semibold">
-                <Waves className="w-3 h-3 animate-pulse" />
-                <span>
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-[10px] text-cyan-200 font-semibold max-w-[260px]">
+                <Waves className="w-3 h-3 animate-pulse shrink-0" />
+                <span className="truncate">
                   Đo sóng {batchScanProgress.done}/{batchScanProgress.total}
+                  {batchScanProgress.trackName ? ` • ${batchScanProgress.trackName}` : ''}
                 </span>
                 <button
                   type="button"
                   onClick={() => batchAbortRef.current?.abort()}
-                  className="px-1.5 py-0.2 rounded-full bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 font-bold cursor-pointer"
+                  className="px-1.5 py-0.2 rounded-full bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 font-bold cursor-pointer shrink-0"
                 >
-                  Hủy
+                  Dừng
                 </button>
               </div>
             ) : poolV2Stats.needsScan > 0 ? (
               <button
                 type="button"
                 onClick={() => void handleBatchScanPool()}
-                title={`Đo sóng âm DSP v2 tối đa 40 bài chưa quét (${poolV2Stats.v2}/${pool.length} đã chuẩn v2)`}
+                title={`Đo sóng âm DSP v2 cho toàn bộ ${poolV2Stats.needsScan} bài chưa đo (${poolV2Stats.v2}/${pool.length} đã chuẩn v2)`}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-[11px] font-bold text-cyan-200 cursor-pointer"
               >
                 <Waves className="w-3 h-3" />
-                Quét sóng kho ({Math.min(40, poolV2Stats.needsScan)})
+                Quét toàn kho ({poolV2Stats.needsScan})
               </button>
             ) : (
               <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-semibold text-emerald-200">
@@ -1436,20 +1569,39 @@ export function StoryQueueBuilder({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {candidateTab === 'recommend' && (
+                      <button
+                        type="button"
+                        onClick={() => setRecOffset((o) => o + 1)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        Đổi gợi ý khác
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setRecOffset((o) => o + 1)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white cursor-pointer"
+                      onClick={() =>
+                        setCandidateTab((t) => (t === 'tray' ? 'recommend' : 'tray'))
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer ${
+                        candidateTab === 'tray'
+                          ? 'bg-amber-400 text-black border-amber-300'
+                          : 'bg-black/35 border-white/15 text-amber-200 hover:bg-white/10'
+                      }`}
+                      title="Xem lại các bài đã ghim hoặc vừa nghe thử khi chuyển cảnh"
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      Đổi gợi ý khác
+                      <Bookmark className="w-3 h-3" />
+                      Giữ &amp; Vừa nghe ({trayItems.length})
                     </button>
                     <button
                       type="button"
-                      onClick={() => setManualSearchOpen((v) => !v)}
+                      onClick={() =>
+                        setCandidateTab((t) => (t === 'search' ? 'recommend' : 'search'))
+                      }
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-bold cursor-pointer ${
-                        manualSearchOpen
+                        candidateTab === 'search'
                           ? 'bg-purple-400 text-black border-purple-300'
                           : 'bg-black/35 border-white/15 text-zinc-200 hover:bg-white/10'
                       }`}
@@ -1467,10 +1619,344 @@ export function StoryQueueBuilder({
                     Tự điền slot trống
                   </button>
                 </div>
+
+                {/* Pre-scan status + Only Measured/Manual Filter */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10 text-[10px]">
+                  <span className="text-zinc-300">
+                    Sóng âm DSP v2:{' '}
+                    <strong className="text-cyan-300">
+                      {poolV2Stats.v2}/{pool.length}
+                    </strong>{' '}
+                    bài
+                    {batchScanProgress && (
+                      <span className="text-cyan-200 ml-1.5">
+                        (đang quét {batchScanProgress.done}/{batchScanProgress.total}...)
+                      </span>
+                    )}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {poolV2Stats.v2 > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOnlyScannedFilter((v) => !v);
+                          setRecOffset(0);
+                        }}
+                        className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold cursor-pointer ${
+                          onlyScannedFilter
+                            ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                            : 'bg-black/35 border-white/15 text-zinc-300 hover:text-white'
+                        }`}
+                        title="Chỉ đề xuất và tự điền từ những bài đã đo sóng hoặc đã cân tay"
+                      >
+                        {onlyScannedFilter ? '✓ Chỉ bài đã đo / tự cân' : 'Lọc: Bài đã đo / tự cân'}
+                      </button>
+                    )}
+                    {!batchScanProgress && poolV2Stats.needsScan > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleBatchScanPool()}
+                        className="px-2 py-0.5 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 font-bold cursor-pointer"
+                      >
+                        🌊 Quét tất cả ({poolV2Stats.needsScan})
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              {/* Manual Search or Recommended Candidates */}
-              {manualSearchOpen ? (
+              {/* Currently Playing Quick-Tag & Role Assign Strip */}
+              {playingTrack && (() => {
+                const nowMeta = getTrackUserMeta(playingTrack, userMetaMap);
+                const nowRoles = nowMeta?.storyRoles ?? [];
+                const inPool = poolByUri.has(playingTrack.uri);
+                return (
+                  <div className="px-2.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-400/30 space-y-1.5 text-[10px] shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-1.5 py-0.2 rounded bg-emerald-400 text-black font-black text-[9px] shrink-0">
+                          ĐANG NGHE
+                        </span>
+                        <span className="font-bold text-white truncate">
+                          {playingTrack.name}
+                        </span>
+                      </div>
+                      {inPool && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => togglePinned(playingTrack.uri)}
+                            className={`px-1.5 py-0.5 rounded-full border text-[9px] font-semibold cursor-pointer ${
+                              pinnedUris.includes(playingTrack.uri)
+                                ? 'bg-amber-400 text-black border-amber-300'
+                                : 'bg-black/40 border-white/15 text-zinc-300'
+                            }`}
+                            title="Ghim vào Khay giữ bài"
+                          >
+                            🔖
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => selectTrackForSlot(safeActiveIdx, playingTrack.uri)}
+                            className="px-2 py-0.5 rounded-full bg-emerald-400 text-black font-black text-[9px] cursor-pointer hover:brightness-110"
+                          >
+                            + Cảnh #{safeActiveIdx + 1}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[9px] text-emerald-200/80 font-semibold mr-0.5">
+                        Đặt nhanh vai trò{inPool ? ' & đưa vào cảnh' : ''}:
+                      </span>
+                      {STORY_ROLE_OPTIONS.map((role) => {
+                        const targetSlot = findBestSlotForRole(role.id);
+                        const hasRole = nowRoles.includes(role.id);
+                        return (
+                          <button
+                            key={role.id}
+                            type="button"
+                            onClick={() => {
+                              if (inPool) {
+                                assignTrackToRoleOrSlot(playingTrack, targetSlot, role.id, true);
+                              } else {
+                                const next = hasRole
+                                  ? nowRoles.filter((r) => r !== role.id)
+                                  : [...nowRoles, role.id].slice(-2);
+                                saveTrackUserMeta(playingTrack, {
+                                  storyRoles: next.length > 0 ? next : null,
+                                });
+                              }
+                            }}
+                            title={
+                              inPool
+                                ? `Gán "${role.label}" & đưa thẳng vào Cảnh #${targetSlot + 1} (không mất Cảnh #${safeActiveIdx + 1})`
+                                : `Gắn vai trò "${role.label}" cho bài đang phát`
+                            }
+                            className={`px-1.5 py-0.2 rounded-full border text-[9px] font-semibold cursor-pointer ${
+                              hasRole
+                                ? role.chipCls
+                                : 'bg-black/35 border-white/15 text-zinc-200 hover:bg-white/10'
+                            }`}
+                          >
+                            {role.icon} {role.shortLabel}
+                            {inPool ? ` → #${targetSlot + 1}` : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Tray (Pinned + Recently Reviewed) / Manual Search / Recommended Candidates */}
+              {candidateTab === 'tray' ? (
+                <div className="space-y-2">
+                  <div className="text-[10px] uppercase tracking-wider font-bold text-amber-300 flex items-center justify-between">
+                    <span>🔖 Bài đã ghim &amp; Vừa nghe thử (không bị mất khi đổi Cảnh)</span>
+                    <button
+                      type="button"
+                      onClick={() => setCandidateTab('recommend')}
+                      className="text-zinc-300 hover:text-white underline normal-case cursor-pointer"
+                    >
+                      ← Quay lại Đề xuất
+                    </button>
+                  </div>
+                  {trayItems.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 text-xs text-zinc-400 text-center">
+                      Chưa có bài nào trong Khay giữ. Bấm nút <strong>🔖</strong> hoặc bấm <strong>Nghe</strong> / <strong>Stat</strong> ở bất kỳ bài nào để giữ lại đây xuyên suốt mọi Cảnh!
+                    </div>
+                  ) : (
+                    trayItems.map(({ item, pinned, matchPct }) => {
+                      const tr = item.track;
+                      const uMeta = getTrackUserMeta(tr, userMetaMap);
+                      const isEditing = editingUri === tr.uri;
+                      const isAssigning = assignPickerUri === tr.uri;
+                      const isPlaying = playingTrack?.uri === tr.uri;
+                      return (
+                        <div
+                          key={tr.uri}
+                          className={`p-2.5 rounded-xl border transition space-y-2 ${
+                            isPlaying
+                              ? 'bg-emerald-500/10 border-emerald-400/45'
+                              : 'bg-white/[0.03] border-white/10 hover:border-amber-400/40'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {tr.album?.images?.[0]?.url && (
+                                <img
+                                  src={tr.album.images[0].url}
+                                  alt={tr.name}
+                                  className="w-10 h-10 rounded-lg object-cover shrink-0"
+                                />
+                              )}
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {pinned && (
+                                    <span className="px-1.5 py-0.2 rounded-full bg-amber-400/20 text-amber-200 text-[9px] font-bold">
+                                      Đã ghim
+                                    </span>
+                                  )}
+                                  {matchPct !== null && (
+                                    <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-200 text-[9px] font-bold">
+                                      {matchPct}% khớp #{safeActiveIdx + 1}
+                                    </span>
+                                  )}
+                                  <span className="text-xs font-bold text-white truncate">
+                                    {tr.name}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-zinc-400 truncate">
+                                  {(tr.artists ?? []).map((a) => a.name).join(', ')} •{' '}
+                                  <span className="text-cyan-300 font-semibold">{item.mood.energy}/100</span>{' '}
+                                  ({item.mood.valenceLabel})
+                                  {uMeta?.storyRoles && uMeta.storyRoles.length > 0 && (
+                                    <span className="text-amber-200 ml-1">
+                                      • {uMeta.storyRoles.map((r) => getStoryRoleMeta(r).shortLabel).join(', ')}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => togglePinned(tr.uri)}
+                                  className={`p-1 rounded-full border cursor-pointer ${
+                                    pinned
+                                      ? 'bg-amber-400 text-black border-amber-300'
+                                      : 'bg-white/10 border-white/15 text-zinc-300'
+                                  }`}
+                                  title={pinned ? 'Bỏ ghim' : 'Ghim giữ bài'}
+                                >
+                                  <Bookmark className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAssignPickerUri((u) => (u === tr.uri ? null : tr.uri))
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold cursor-pointer ${
+                                    isAssigning
+                                      ? 'bg-purple-400 text-black border-purple-300'
+                                      : 'bg-white/10 border-white/15 text-purple-200 hover:bg-white/20'
+                                  }`}
+                                  title="Đưa thẳng bài này sang Vai trò / Cảnh khác"
+                                >
+                                  <ArrowRightLeft className="w-2.5 h-2.5" />
+                                  Cảnh khác
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => selectTrackForSlot(safeActiveIdx, tr.uri)}
+                                  className="px-2.5 py-0.5 rounded-full bg-[var(--accent-primary)] text-black text-[10px] font-black cursor-pointer hover:brightness-110"
+                                >
+                                  + #{safeActiveIdx + 1}
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    recordReviewed(tr.uri);
+                                    onPreviewTrack(tr.uri);
+                                  }}
+                                  className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-white font-semibold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Play className="w-2.5 h-2.5 fill-current" />
+                                  Nghe
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    recordReviewed(tr.uri);
+                                    setEditingUri((u) => (u === tr.uri ? null : tr.uri));
+                                  }}
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer inline-flex items-center gap-1 ${
+                                    isEditing
+                                      ? 'bg-cyan-400 text-black'
+                                      : 'bg-white/10 hover:bg-white/20 text-cyan-200'
+                                  }`}
+                                >
+                                  <SlidersHorizontal className="w-2.5 h-2.5" />
+                                  Stat
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {isAssigning && (
+                            <div className="p-2 rounded-lg bg-black/55 border border-purple-400/35 space-y-1.5 text-[9px]">
+                              <div className="flex items-center justify-between text-purple-200 font-bold">
+                                <span>Đưa vào Vai trò / Cảnh khác (vẫn giữ nguyên Cảnh #{safeActiveIdx + 1}):</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setAssignPickerUri(null)}
+                                  className="text-zinc-400 hover:text-white cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {STORY_ROLE_OPTIONS.map((role) => {
+                                  const targetIdx = findBestSlotForRole(role.id);
+                                  return (
+                                    <button
+                                      key={role.id}
+                                      type="button"
+                                      onClick={() =>
+                                        assignTrackToRoleOrSlot(tr, targetIdx, role.id, true)
+                                      }
+                                      className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${role.chipCls}`}
+                                    >
+                                      {role.icon} {role.shortLabel} → #{targetIdx + 1}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {slots.map((sl, sIdx) => (
+                                  <button
+                                    key={sl.id}
+                                    type="button"
+                                    onClick={() => assignTrackToRoleOrSlot(tr, sIdx, undefined, true)}
+                                    className={`px-1.5 py-0.5 rounded border font-bold cursor-pointer ${
+                                      sl.trackUri
+                                        ? 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                                        : 'bg-cyan-500/15 border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30'
+                                    }`}
+                                    title={sl.trackUri ? 'Thay bài ở cảnh này' : 'Đặt vào cảnh trống này'}
+                                  >
+                                    #{sIdx + 1}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {isEditing && (
+                            <InlineTrackQuickRate
+                              analyzed={item}
+                              prevRef={prevPlacedItem}
+                              poolTracks={poolTracks}
+                              userMetaMap={userMetaMap}
+                              userMeta={uMeta}
+                              audio={audioCache[getTrackAudioKey(tr)]}
+                              artistGenresMap={artistGenresMap}
+                              allKnownGenres={allKnownGenres}
+                              onUpdateArtistGenres={onUpdateArtistGenres}
+                              onClose={() => setEditingUri(null)}
+                            />
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              ) : candidateTab === 'search' ? (
                 <div className="space-y-2">
                   <input
                     type="text"
@@ -1483,11 +1969,13 @@ export function StoryQueueBuilder({
                     {manualCandidates.map((item) => {
                       const uMeta = getTrackUserMeta(item.track, userMetaMap);
                       const isEditing = editingUri === item.track.uri;
+                      const isAssigning = assignPickerUri === item.track.uri;
                       const isPlaying = playingTrack?.uri === item.track.uri;
+                      const pinned = pinnedUris.includes(item.track.uri);
                       return (
                         <div
                           key={item.track.uri}
-                          className={`p-2 rounded-xl border transition ${
+                          className={`p-2 rounded-xl border transition space-y-1.5 ${
                             isPlaying
                               ? 'bg-emerald-500/10 border-emerald-400/40'
                               : 'bg-white/[0.03] border-white/10 hover:bg-white/[0.06]'
@@ -1516,7 +2004,22 @@ export function StoryQueueBuilder({
                             <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => onPreviewTrack(item.track.uri)}
+                                onClick={() => togglePinned(item.track.uri)}
+                                className={`p-1.5 rounded-full cursor-pointer ${
+                                  pinned
+                                    ? 'bg-amber-400 text-black'
+                                    : 'bg-white/10 hover:bg-white/20 text-zinc-300'
+                                }`}
+                                title={pinned ? 'Bỏ ghim' : 'Ghim vào Khay giữ'}
+                              >
+                                <Bookmark className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  recordReviewed(item.track.uri);
+                                  onPreviewTrack(item.track.uri);
+                                }}
                                 className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
                                 title="Nghe thử bài này"
                               >
@@ -1524,9 +2027,10 @@ export function StoryQueueBuilder({
                               </button>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setEditingUri((u) => (u === item.track.uri ? null : item.track.uri))
-                                }
+                                onClick={() => {
+                                  recordReviewed(item.track.uri);
+                                  setEditingUri((u) => (u === item.track.uri ? null : item.track.uri));
+                                }}
                                 className={`p-1.5 rounded-full cursor-pointer ${
                                   isEditing
                                     ? 'bg-cyan-400 text-black'
@@ -1538,6 +2042,22 @@ export function StoryQueueBuilder({
                               </button>
                               <button
                                 type="button"
+                                onClick={() =>
+                                  setAssignPickerUri((u) =>
+                                    u === item.track.uri ? null : item.track.uri
+                                  )
+                                }
+                                className={`p-1.5 rounded-full cursor-pointer ${
+                                  isAssigning
+                                    ? 'bg-purple-400 text-black'
+                                    : 'bg-white/10 hover:bg-white/20 text-purple-200'
+                                }`}
+                                title="Đưa vào Vai trò / Cảnh khác"
+                              >
+                                <ArrowRightLeft className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => selectTrackForSlot(safeActiveIdx, item.track.uri)}
                                 className="px-2.5 py-1 rounded-full bg-[var(--accent-primary)] text-black text-[11px] font-black cursor-pointer hover:brightness-110"
                               >
@@ -1545,6 +2065,55 @@ export function StoryQueueBuilder({
                               </button>
                             </div>
                           </div>
+                          {isAssigning && (
+                            <div className="p-2 rounded-lg bg-black/55 border border-purple-400/35 space-y-1.5 text-[9px]">
+                              <div className="flex items-center justify-between text-purple-200 font-bold">
+                                <span>Đưa thẳng vào Vai trò / Cảnh khác:</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setAssignPickerUri(null)}
+                                  className="text-zinc-400 hover:text-white cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {STORY_ROLE_OPTIONS.map((role) => {
+                                  const targetIdx = findBestSlotForRole(role.id);
+                                  return (
+                                    <button
+                                      key={role.id}
+                                      type="button"
+                                      onClick={() =>
+                                        assignTrackToRoleOrSlot(item.track, targetIdx, role.id, true)
+                                      }
+                                      className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${role.chipCls}`}
+                                    >
+                                      {role.icon} {role.shortLabel} → #{targetIdx + 1}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {slots.map((sl, sIdx) => (
+                                  <button
+                                    key={sl.id}
+                                    type="button"
+                                    onClick={() =>
+                                      assignTrackToRoleOrSlot(item.track, sIdx, undefined, true)
+                                    }
+                                    className={`px-1.5 py-0.5 rounded border font-bold cursor-pointer ${
+                                      sl.trackUri
+                                        ? 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                                        : 'bg-cyan-500/15 border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30'
+                                    }`}
+                                  >
+                                    #{sIdx + 1}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                           {isEditing && (
                             <InlineTrackQuickRate
                               analyzed={item}
@@ -1582,7 +2151,9 @@ export function StoryQueueBuilder({
                       const tr = rec.item.track;
                       const uMeta = getTrackUserMeta(tr, userMetaMap);
                       const isEditing = editingUri === tr.uri;
+                      const isAssigning = assignPickerUri === tr.uri;
                       const isPlaying = playingTrack?.uri === tr.uri;
+                      const pinned = pinnedUris.includes(tr.uri);
                       return (
                         <div
                           key={tr.uri}
@@ -1609,6 +2180,17 @@ export function StoryQueueBuilder({
                                   <span className="text-xs font-bold text-white truncate">
                                     {tr.name}
                                   </span>
+                                  {uMeta?.storyRoles && uMeta.storyRoles.length > 0 && uMeta.storyRoles.map((roleId) => {
+                                    const rm = getStoryRoleMeta(roleId);
+                                    return (
+                                      <span
+                                        key={roleId}
+                                        className={`px-1.5 py-0.2 rounded-full border text-[9px] font-bold ${rm.chipCls}`}
+                                      >
+                                        {rm.icon} {rm.shortLabel}
+                                      </span>
+                                    );
+                                  })}
                                 </div>
                                 <div className="text-[10px] text-zinc-400 truncate">
                                   {(tr.artists ?? []).map((a) => a.name).join(', ')} •{' '}
@@ -1678,18 +2260,35 @@ export function StoryQueueBuilder({
                             </div>
 
                             <div className="flex flex-col items-end gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => selectTrackForSlot(safeActiveIdx, tr.uri)}
-                                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--accent-primary)] text-black text-[11px] font-black hover:brightness-110 cursor-pointer"
-                              >
-                                <Plus className="w-3 h-3 stroke-[3]" />
-                                Cảnh #{safeActiveIdx + 1}
-                              </button>
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => onPreviewTrack(tr.uri)}
+                                  onClick={() => togglePinned(tr.uri)}
+                                  className={`p-1 rounded-full border cursor-pointer ${
+                                    pinned
+                                      ? 'bg-amber-400 text-black border-amber-300'
+                                      : 'bg-white/10 border-white/15 text-zinc-300 hover:text-white'
+                                  }`}
+                                  title={pinned ? 'Bỏ ghim khỏi Khay giữ' : 'Ghim lại để không mất khi chuyển Cảnh'}
+                                >
+                                  <Bookmark className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => selectTrackForSlot(safeActiveIdx, tr.uri)}
+                                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--accent-primary)] text-black text-[11px] font-black hover:brightness-110 cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3 stroke-[3]" />
+                                  Cảnh #{safeActiveIdx + 1}
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    recordReviewed(tr.uri);
+                                    onPreviewTrack(tr.uri);
+                                  }}
                                   className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-white font-semibold cursor-pointer inline-flex items-center gap-1"
                                   title="Phát nghe thử trên Spotify"
                                 >
@@ -1699,14 +2298,30 @@ export function StoryQueueBuilder({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setEditingUri((u) => (u === tr.uri ? null : tr.uri))
+                                    setAssignPickerUri((u) => (u === tr.uri ? null : tr.uri))
                                   }
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer inline-flex items-center gap-1 ${
+                                    isAssigning
+                                      ? 'bg-purple-400 text-black'
+                                      : 'bg-white/10 hover:bg-white/20 text-purple-200'
+                                  }`}
+                                  title="Gửi thẳng bài này sang Vai trò / Cảnh khác (Điểm trầm, Ending, Cao trào...)"
+                                >
+                                  <ArrowRightLeft className="w-2.5 h-2.5" />
+                                  Cảnh khác
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    recordReviewed(tr.uri);
+                                    setEditingUri((u) => (u === tr.uri ? null : tr.uri));
+                                  }}
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer inline-flex items-center gap-1 ${
                                     isEditing
                                       ? 'bg-cyan-400 text-black'
                                       : 'bg-white/10 hover:bg-white/20 text-cyan-200'
                                   }`}
-                                  title="Rate Tier, kéo Mood, gán Cảm xúc / Đo sóng cho bài này"
+                                  title="Rate Tier, kéo Mood, gán Cảm xúc / Vai trò / Đo sóng"
                                 >
                                   <SlidersHorizontal className="w-2.5 h-2.5" />
                                   Stat
@@ -1714,6 +2329,55 @@ export function StoryQueueBuilder({
                               </div>
                             </div>
                           </div>
+
+                          {isAssigning && (
+                            <div className="mt-2 p-2 rounded-lg bg-black/55 border border-purple-400/35 space-y-1.5 text-[9px]">
+                              <div className="flex items-center justify-between text-purple-200 font-bold">
+                                <span>Đưa vào Vai trò / Cảnh khác (giữ nguyên Cảnh #{safeActiveIdx + 1}):</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setAssignPickerUri(null)}
+                                  className="text-zinc-400 hover:text-white cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {STORY_ROLE_OPTIONS.map((role) => {
+                                  const targetIdx = findBestSlotForRole(role.id);
+                                  return (
+                                    <button
+                                      key={role.id}
+                                      type="button"
+                                      onClick={() =>
+                                        assignTrackToRoleOrSlot(tr, targetIdx, role.id, true)
+                                      }
+                                      className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${role.chipCls}`}
+                                    >
+                                      {role.icon} {role.shortLabel} → #{targetIdx + 1}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {slots.map((sl, sIdx) => (
+                                  <button
+                                    key={sl.id}
+                                    type="button"
+                                    onClick={() => assignTrackToRoleOrSlot(tr, sIdx, undefined, true)}
+                                    className={`px-1.5 py-0.5 rounded border font-bold cursor-pointer ${
+                                      sl.trackUri
+                                        ? 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                                        : 'bg-cyan-500/15 border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30'
+                                    }`}
+                                    title={sl.trackUri ? 'Thay bài ở cảnh này' : 'Đặt vào cảnh trống này'}
+                                  >
+                                    #{sIdx + 1}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
 
                           {isEditing && (
                             <InlineTrackQuickRate

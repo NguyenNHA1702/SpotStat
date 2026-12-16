@@ -11,10 +11,11 @@ import { getTrackTags, type AnalyzedMixTrack } from './mixAnalysis';
 import {
   getTrackUserMeta,
   type StoryEmotion,
+  type StoryRole,
   type TrackUserMeta,
 } from './userTrackMeta';
 
-export type { StoryEmotion, TrackEnergyShape };
+export type { StoryEmotion, StoryRole, TrackEnergyShape };
 
 export type ClimaxArc = 'rising' | 'relentless' | 'fading' | 'double_peak' | 'slow_burn';
 export type StoryEnding = 'happy' | 'sad' | 'bittersweet' | 'healing' | 'cliffhanger';
@@ -41,6 +42,7 @@ export interface StoryBlueprint {
 export interface StorySlotSpec {
   index: number;
   act: 1 | 2 | 3;
+  role: StoryRole;
   beatLabel: string;
   targetEnergy: number;
   targetValence: number;
@@ -256,6 +258,60 @@ function clamp100(v: number): number {
   return Math.max(0, Math.min(100, Math.round(v * 10) / 10));
 }
 
+export const STORY_ROLE_OPTIONS: Array<{
+  id: StoryRole;
+  icon: string;
+  label: string;
+  shortLabel: string;
+  desc: string;
+  chipCls: string;
+}> = [
+  {
+    id: 'opener',
+    icon: '🎬',
+    label: 'Mở màn',
+    shortLabel: 'Mở màn',
+    desc: 'Vào truyện, giới thiệu bối cảnh',
+    chipCls: 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200',
+  },
+  {
+    id: 'buildup',
+    icon: '📈',
+    label: 'Dẫn / Leo thang',
+    shortLabel: 'Leo thang',
+    desc: 'Đẩy nhịp, phát triển cốt truyện',
+    chipCls: 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200',
+  },
+  {
+    id: 'climax',
+    icon: '⚡',
+    label: 'Đỉnh cao trào',
+    shortLabel: 'Cao trào',
+    desc: 'Bùng nổ mạnh nhất / chiến đấu',
+    chipCls: 'bg-rose-500/20 border-rose-400/50 text-rose-200',
+  },
+  {
+    id: 'dip',
+    icon: '🌙',
+    label: 'Điểm trầm / Ngoặt',
+    shortLabel: 'Điểm trầm',
+    desc: 'Khoảng lặng, cú ngoặt hoặc hạ nhịp',
+    chipCls: 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200',
+  },
+  {
+    id: 'ending',
+    icon: '🌅',
+    label: 'Kết truyện / Ending',
+    shortLabel: 'Ending',
+    desc: 'Hạ màn, dư âm khép lại',
+    chipCls: 'bg-amber-500/20 border-amber-400/50 text-amber-200',
+  },
+];
+
+export function getStoryRoleMeta(role: StoryRole) {
+  return STORY_ROLE_OPTIONS.find((r) => r.id === role) ?? STORY_ROLE_OPTIONS[0];
+}
+
 export function getEmotionMeta(id: StoryEmotion) {
   return STORY_EMOTION_OPTIONS.find((e) => e.id === id) ?? STORY_EMOTION_OPTIONS[0];
 }
@@ -402,23 +458,43 @@ export function buildStorySlotSpecs(blueprint: StoryBlueprint): StorySlotSpec[] 
     }
 
     let beatLabel = '';
+    let role: StoryRole = 'buildup';
     if (act === 1) {
-      beatLabel = i === 0 ? 'Mở màn' : actLocal > 0.65 ? 'Chuyển biến' : 'Dẫn nhập';
+      if (i === 0) {
+        beatLabel = 'Mở màn';
+        role = 'opener';
+      } else {
+        beatLabel = actLocal > 0.65 ? 'Chuyển biến' : 'Dẫn nhập';
+        role = 'buildup';
+      }
     } else if (act === 2) {
-      if (blueprint.climaxArc === 'double_peak' && actLocal >= 0.32 && actLocal <= 0.6) {
+      if (
+        (blueprint.climaxArc === 'double_peak' && actLocal >= 0.32 && actLocal <= 0.6) ||
+        (blueprint.climaxArc === 'rising' && actLocal >= 0.5 && actLocal < 0.68)
+      ) {
         beatLabel = 'Khoảng lặng / Ngoặt';
-      } else if (actLocal >= 0.72) {
+        role = 'dip';
+      } else if (actLocal >= 0.72 || baseEnergy >= 78) {
         beatLabel = 'Đỉnh cao trào';
+        role = 'climax';
       } else {
         beatLabel = 'Leo thang';
+        role = 'buildup';
       }
     } else {
-      beatLabel = i === n - 1 ? 'Cái kết' : 'Hạ màn / Dư âm';
+      if (i === n - 1 || actLocal >= 0.5) {
+        beatLabel = i === n - 1 ? 'Cái kết' : 'Hạ màn / Dư âm';
+        role = 'ending';
+      } else {
+        beatLabel = 'Hạ màn / Dư âm';
+        role = 'dip';
+      }
     }
 
     specs.push({
       index: i,
       act,
+      role,
       beatLabel,
       targetEnergy: clamp100(baseEnergy),
       targetValence,
@@ -988,13 +1064,23 @@ export function scoreCandidateForSlot(
     varietyScore = 0.05;
   }
 
-  const rawScore =
+  let rawScore =
     (energyScore * 0.34 +
       emotionScore * 0.32 +
       transitionScore * 0.16 +
       qualityScore * 0.1 +
       varietyScore * 0.08) *
     vetoMult;
+
+  const explicitRoles = context.userMeta?.storyRoles;
+  if (explicitRoles && explicitRoles.length > 0) {
+    if (explicitRoles.includes(spec.role)) {
+      rawScore = Math.min(1, rawScore + 0.22);
+      reasons.unshift(`🎯 Khớp vai: ${getStoryRoleMeta(spec.role).label}`);
+    } else {
+      rawScore *= 0.62;
+    }
+  }
 
   const matchPct = Math.max(12, Math.min(99, Math.round(rawScore * 100)));
   return {
@@ -1011,6 +1097,18 @@ export function scoreCandidateForSlot(
   };
 }
 
+function normalizeBaseTrackTitle(name: string): string {
+  return (name || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(
+      /\s*[-–—]\s*(extended|remix|radio edit|live|acoustic|instrumental|sped up|slowed|ver\.?|version|mix|edit).*$/i,
+      ''
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * Recommends top candidates for a specific slot from unused tracks in the user's selected pool.
  */
@@ -1023,6 +1121,7 @@ export function recommendCandidatesForSlot(
     prevItem?: AnalyzedMixTrack | null;
     nextItem?: AnalyzedMixTrack | null;
     placedItems?: AnalyzedMixTrack[];
+    onlyMeasuredOrManual?: boolean;
     userMetaMap: Record<string, TrackUserMeta>;
     audioCache: Record<string, AudioAnalysisEntry>;
     limit?: number;
@@ -1036,10 +1135,21 @@ export function recommendCandidatesForSlot(
   });
 
   // Fallback to all unused tracks if 'only_sa' yields too few tracks
-  const effectivePool =
+  const tierPool =
     candidates.length > 0
       ? candidates
       : pool.filter((item) => !options.excludedUris.has(item.track.uri));
+
+  const limit = options.limit ?? 5;
+  let effectivePool = tierPool;
+  if (options.onlyMeasuredOrManual) {
+    const trusted = tierPool.filter(
+      (item) => item.mood.confidence === 'manual' || item.mood.confidence === 'audio'
+    );
+    if (trusted.length >= Math.min(limit, tierPool.length)) {
+      effectivePool = trusted;
+    }
+  }
 
   const scored = effectivePool.map((item) =>
     scoreCandidateForSlot(item, spec, blueprint, {
@@ -1057,13 +1167,29 @@ export function recommendCandidatesForSlot(
       (b.item.skip.allTimePlays || 0) - (a.item.skip.allTimePlays || 0)
   );
 
-  const limit = options.limit ?? 5;
-  const total = scored.length;
+  // Deduplicate near-identical title variants (e.g. "Key" vs "Key - Extended") in a page
+  const deduped: ScoredStoryCandidate[] = [];
+  const remainder: ScoredStoryCandidate[] = [];
+  const seenBaseKeys = new Set<string>();
+  for (const cand of scored) {
+    const artist = cand.item.track.artists?.[0]?.name?.toLowerCase().trim() ?? '';
+    const baseTitle = normalizeBaseTrackTitle(cand.item.track.name);
+    const dedupeKey = `${artist}::${baseTitle}`;
+    if (!baseTitle || !seenBaseKeys.has(dedupeKey)) {
+      if (baseTitle) seenBaseKeys.add(dedupeKey);
+      deduped.push(cand);
+    } else {
+      remainder.push(cand);
+    }
+  }
+  const rankedList = deduped.length >= limit ? deduped : [...deduped, ...remainder];
+
+  const total = rankedList.length;
   if (total === 0) return [];
   const start = options.offset ? (options.offset * limit) % total : 0;
   const out: ScoredStoryCandidate[] = [];
   for (let i = 0; i < Math.min(limit, total); i++) {
-    out.push(scored[(start + i) % total]);
+    out.push(rankedList[(start + i) % total]);
   }
   return out;
 }
@@ -1078,7 +1204,7 @@ export function autoFillStorySlots(
   blueprint: StoryBlueprint,
   userMetaMap: Record<string, TrackUserMeta>,
   audioCache: Record<string, AudioAnalysisEntry>,
-  options?: { replaceUnlocked?: boolean; varietyJitter?: boolean }
+  options?: { replaceUnlocked?: boolean; varietyJitter?: boolean; onlyMeasuredOrManual?: boolean }
 ): StorySlotState[] {
   const byUri = new Map(pool.map((x) => [x.track.uri, x]));
   const next = slots.map((s) => ({
@@ -1114,6 +1240,7 @@ export function autoFillStorySlots(
       prevItem,
       nextItem,
       placedItems,
+      onlyMeasuredOrManual: options?.onlyMeasuredOrManual,
       userMetaMap,
       audioCache,
       limit: options?.varietyJitter ? 3 : 1,
