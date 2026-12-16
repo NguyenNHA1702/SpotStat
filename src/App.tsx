@@ -928,6 +928,20 @@ export function App() {
     }
   }
 
+  async function handleQueueTrack(uri: string, trackName?: string) {
+    const curTokens = tokensRef.current ?? tokens;
+    if (!curTokens) return;
+    setError(null);
+    try {
+      const res = await queueTracksBatch(clientId, curTokens, [uri]);
+      setTokens(res.tokens);
+      setNotice(`Đã thêm "${trackName ?? 'bài hát'}" vào Queue!`);
+      setTimeout(() => setNotice(null), 2800);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lỗi thêm bài vào Queue');
+    }
+  }
+
   async function handleBulkAddExisting() {
     if (!tokens || !targetPlaylistId || selectedUris.size === 0) return;
     setBulkBusy(true);
@@ -3728,6 +3742,7 @@ export function App() {
                 historyStats={historyStats}
                 artistGenresMap={artistGenresMap}
                 onPlayTrack={(uri) => void handlePlayTracks([uri])}
+                onQueueTrack={(uri, name) => void handleQueueTrack(uri, name)}
                 onPlayTrackList={(uris) => void handlePlayTracks(uris)}
                 onUpdateArtistGenres={(artistKeys, genres) => {
                   saveArtistGenresOverride(artistKeys, genres);

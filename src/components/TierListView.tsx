@@ -7,6 +7,7 @@ import {
   Flame,
   GitBranch,
   GripVertical,
+  ListPlus,
   Minus,
   Play,
   Plus,
@@ -63,6 +64,7 @@ interface TierListViewProps {
   historyStats: HistoryStats | null;
   artistGenresMap: Record<string, string[]>;
   onPlayTrack: (uri: string) => void;
+  onQueueTrack?: (uri: string, trackName?: string) => void;
   onPlayTrackList: (uris: string[], label: string) => void;
   onUpdateArtistGenres?: (artistKeys: string[], genres: string[]) => void;
 }
@@ -217,6 +219,7 @@ export function TierListView({
   historyStats,
   artistGenresMap,
   onPlayTrack,
+  onQueueTrack,
   onPlayTrackList,
   onUpdateArtistGenres,
 }: TierListViewProps) {
@@ -2335,6 +2338,17 @@ export function TierListView({
                       <Play className="w-3 h-3 fill-current" />
                       Phát
                     </button>
+                    {onQueueTrack && (
+                      <button
+                        type="button"
+                        onClick={() => onQueueTrack(selectedItem.track.uri, selectedItem.track.name)}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+                        title="Thêm bài này vào hàng đợi (Queue) Spotify"
+                      >
+                        <ListPlus className="w-3 h-3" />
+                        + Queue
+                      </button>
+                    )}
                     <div className="flex items-center gap-1">
                       {(['S', 'A', 'B', 'C', 'D'] as TrackTier[]).map((t) => (
                         <button
@@ -3012,14 +3026,30 @@ export function TierListView({
                     {renderTrackBadges(target)}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onPlayTrack(target.track.uri)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-black text-xs font-bold hover:brightness-90 cursor-pointer shrink-0 self-start sm:self-center"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  Nghe thử
-                </button>
+                <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+                  {onQueueTrack && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onQueueTrack(target.track.uri, target.track.name);
+                        setSurveyNotice(`Đã thêm "${target.track.name}" vào Queue!`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-bold cursor-pointer"
+                      title="Thêm bài này vào Queue Spotify (không cắt bài đang nghe)"
+                    >
+                      <ListPlus className="w-3.5 h-3.5" />
+                      + Queue
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onPlayTrack(target.track.uri)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-black text-xs font-bold hover:brightness-90 cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Nghe thử
+                  </button>
+                </div>
               </div>
 
               {/* 2 Survey Questions with Rich Reference Context */}
@@ -3084,13 +3114,28 @@ export function TierListView({
                               </div>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onPlayTrack(refQuality.track.uri)}
-                            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
-                          >
-                            <Play className="w-3 h-3 fill-current" />
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onQueueTrack && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onQueueTrack(refQuality.track.uri, refQuality.track.name);
+                                  setSurveyNotice(`Đã thêm "${refQuality.track.name}" vào Queue!`);
+                                }}
+                                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
+                                title="Thêm bài mốc này vào Queue Spotify"
+                              >
+                                <ListPlus className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onPlayTrack(refQuality.track.uri)}
+                              className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                            </button>
+                          </div>
                         </div>
                         {renderTrackBadges(refQuality)}
                       </div>
@@ -3278,13 +3323,28 @@ export function TierListView({
                               </div>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onPlayTrack(refIntensity.track.uri)}
-                            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
-                          >
-                            <Play className="w-3 h-3 fill-current" />
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onQueueTrack && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onQueueTrack(refIntensity.track.uri, refIntensity.track.name);
+                                  setSurveyNotice(`Đã thêm "${refIntensity.track.name}" vào Queue!`);
+                                }}
+                                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
+                                title="Thêm bài mốc này vào Queue Spotify"
+                              >
+                                <ListPlus className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onPlayTrack(refIntensity.track.uri)}
+                              className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                            </button>
+                          </div>
                         </div>
                         {renderTrackBadges(refIntensity)}
                       </div>
