@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -9,6 +10,7 @@ import {
   GripVertical,
   ListPlus,
   Minus,
+  Pause,
   Play,
   Plus,
   RotateCcw,
@@ -17,6 +19,7 @@ import {
   Sparkles,
   Star,
   Trophy,
+  Waves,
   X,
 } from 'lucide-react';
 import type { HistoryStats } from '../types/history';
@@ -24,6 +27,7 @@ import type { SpotifyTrackItem } from '../types/recap';
 import { estimateTrackMood, formatMmSs, getSkipMetrics, getTrackTags } from '../lib/mixAnalysis';
 import {
   analyzeSingleTrackAudio,
+  analyzeTracksBatchAudio,
   getTrackAudioKey,
   useAudioAnalysisCache,
 } from '../lib/audioWaveform';
@@ -264,6 +268,23 @@ export function TierListView({
   const [artistWeightsState, setArtistWeightsState] = useState<Record<string, GenreWeightPart[]>>(
     () => loadArtistGenreWeights()
   );
+  const [fullScanState, setFullScanState] = useState<{
+    running: boolean;
+    phase: 'genres' | 'audio' | 'done';
+    mode: 'both' | 'genres' | 'audio';
+    done: number;
+    total: number;
+    currentLabel: string;
+    genresAssigned: number;
+    audioScanned: number;
+  } | null>(null);
+  const fullScanAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      fullScanAbortRef.current?.abort();
+    };
+  }, []);
   const [quickConfigGenre, setQuickConfigGenre] = useState<string | null>(null);
   const [genreParentMap, setGenreParentMap] = useState<Record<string, GenreParentValue>>(() =>
     loadGenreParentMap()
@@ -574,6 +595,226 @@ export function TierListView({
 
   const topSATracks = [...qualityTierMap.S, ...qualityTierMap.A].map((x) => x.track.uri);
 
+  const libraryScanStats = useMemo(() => {
+    const coarseGeneric = new Set(['ambient', 'pop', 'rock', 'alternative', 'music']);
+    let audioV2Count = 0;
+    const seenArtists = new Set<string>();
+    const artistsNeedingGenres: Array<{
+      artistKey: string;
+      artistName: string;
+      artistKeys: string[];
+      repTrack: (typeof enrichedPool)[number];
+      curGenres: string[];
+    }> = [];
+
+    for (const item of enrichedPool) {
+      const aEntry = audioCache[getTrackAudioKey(item.track)];
+      if (aEntry && aEntry.dspVersion === 2) audioV2Count += 1;
+
+      const primary = item.track.artists?.[0];
+      if (!primary?.name) continue;
+      const artistKey = primary.name.trim().toLowerCase();
+      if (!artistKey || seenArtists.has(artistKey)) continue;
+      seenArtists.add(artistKey);
+
+      const curRaw =
+        artistGenresMap[artistKey] ??
+        (primary.id ? artistGenresMap[primary.id] ?? artistGenresMap[primary.id.toLowerCase()] : undefined) ??
+        [];
+      const curGenres = Array.from(
+        new Set(curRaw.map((g) => g.trim().toLowerCase()).filter(Boolean))
+      );
+      const musical = curGenres.filter((g) => !isNonMusicalIdentityTag(g));
+      const needsGenre =
+        musical.length === 0 ||
+        (musical.length === 1 &&
+          coarseGeneric.has(musical[0]) &&
+          item.meta?.genreVerify !== 'verified');
+
+      if (needsGenre) {
+        artistsNeedingGenres.push({
+          artistKey,
+          artistName: primary.name,
+          artistKeys: (item.track.artists ?? [])
+            .flatMap((a) => [a.name.toLowerCase(), a.id ?? ''])
+            .filter(Boolean),
+          repTrack: item,
+          curGenres,
+        });
+      }
+    }
+
+    return {
+      totalTracks: enrichedPool.length,
+      audioV2Count,
+      audioNeedsScan: Math.max(0, enrichedPool.length - audioV2Count),
+      totalUniqueArtists: seenArtists.size,
+      artistsNeedingGenres,
+    };
+  }, [enrichedPool, audioCache, artistGenresMap]);
+
+  async function runFullLibraryScan(mode: 'both' | 'genres' | 'audio') {
+    if (fullScanState?.running) return;
+    const ctrl = new AbortController();
+    fullScanAbortRef.current = ctrl;
+
+    const artistTargets =
+      mode === 'both' || mode === 'genres' ? [...libraryScanStats.artistsNeedingGenres] : [];
+    const existingGenreSet = new Set<string>();
+    for (const gs of Object.values(artistGenresMap)) {
+      for (const g of gs) existingGenreSet.add(g.trim().toLowerCase());
+    }
+
+    let genresAssigned = 0;
+    let audioScanned = 0;
+
+    if (artistTargets.length > 0) {
+      setFullScanState({
+        running: true,
+        phase: 'genres',
+        mode,
+        done: 0,
+        total: artistTargets.length,
+        currentLabel: artistTargets[0].artistName,
+        genresAssigned: 0,
+        audioScanned: 0,
+      });
+
+      const coarseGeneric = new Set(['ambient', 'pop', 'rock', 'alternative', 'music']);
+      const inspectFn = window.spotifyBridge?.inspectTrackGenres;
+      let nextIdx = 0;
+      let doneCount = 0;
+
+      const genreWorker = async () => {
+        while (!ctrl.signal.aborted) {
+          const i = nextIdx++;
+          if (i >= artistTargets.length) break;
+          const target = artistTargets[i];
+          setFullScanState((prev) =>
+            prev
+              ? { ...prev, done: doneCount, currentLabel: target.artistName }
+              : prev
+          );
+
+          try {
+            let onlineSignals: Array<{ genre: string; reason: string; weight: number }> = [];
+            if (inspectFn) {
+              const res = await Promise.race([
+                inspectFn({
+                  trackName: target.repTrack.track.name,
+                  artistName: target.artistName,
+                  artistNames: (target.repTrack.track.artists ?? []).map((a) => a.name),
+                }),
+                new Promise<null>((r) => setTimeout(() => r(null), 7000)),
+              ]);
+              if (res && Array.isArray(res.signals)) onlineSignals = res.signals;
+            }
+
+            const onlineMusical = Array.from(
+              new Set(
+                onlineSignals
+                  .map((s) => normalizeGenreName(s.genre) || s.genre.trim().toLowerCase())
+                  .filter((g) => Boolean(g) && g !== 'music' && !isNonMusicalIdentityTag(g))
+              )
+            ).slice(0, 3);
+
+            let picked = onlineMusical;
+            if (picked.length === 0) {
+              const metaSugs = suggestTrackGenresFromMetadata(
+                target.repTrack.track,
+                artistGenresMap,
+                {
+                  bpm: target.repTrack.mood.bpm ?? null,
+                  energy: target.repTrack.effectiveEnergy,
+                  existingSystemGenres: existingGenreSet,
+                }
+              );
+              picked = metaSugs
+                .filter((s) => s.score >= 2.5 && !isNonMusicalIdentityTag(s.genre))
+                .map((s) => normalizeGenreName(s.genre) || s.genre.toLowerCase())
+                .slice(0, 2);
+            }
+
+            if (picked.length > 0 && onUpdateArtistGenres && target.artistKeys.length > 0) {
+              const preserved = target.curGenres.filter(
+                (g) => isNonMusicalIdentityTag(g) || !coarseGeneric.has(g)
+              );
+              const merged = Array.from(new Set([...picked, ...preserved])).slice(0, 5);
+              onUpdateArtistGenres(target.artistKeys, merged);
+              genresAssigned += 1;
+            }
+          } catch {
+            // Skip artist on lookup error
+          }
+
+          doneCount += 1;
+          setFullScanState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  done: doneCount,
+                  genresAssigned,
+                }
+              : prev
+          );
+          if (!ctrl.signal.aborted && nextIdx < artistTargets.length) {
+            await new Promise((r) => setTimeout(r, 120));
+          }
+        }
+      };
+
+      await Promise.all([genreWorker(), genreWorker()]);
+    }
+
+    if (!ctrl.signal.aborted && (mode === 'both' || mode === 'audio')) {
+      const tracksToScan = enrichedPool.map((x) => x.track);
+      const estNeed = libraryScanStats.audioNeedsScan;
+      if (estNeed > 0) {
+        setFullScanState({
+          running: true,
+          phase: 'audio',
+          mode,
+          done: 0,
+          total: estNeed,
+          currentLabel: '',
+          genresAssigned,
+          audioScanned: 0,
+        });
+        const res = await analyzeTracksBatchAudio(tracksToScan, {
+          maxTracks: tracksToScan.length,
+          concurrency: 3,
+          signal: ctrl.signal,
+          onProgress: (info) => {
+            audioScanned = info.done;
+            setFullScanState({
+              running: true,
+              phase: 'audio',
+              mode,
+              done: info.done,
+              total: info.total,
+              currentLabel: info.trackName,
+              genresAssigned,
+              audioScanned: info.done,
+            });
+          },
+        });
+        audioScanned = res.analyzed;
+      }
+    }
+
+    fullScanAbortRef.current = null;
+    setFullScanState({
+      running: false,
+      phase: 'done',
+      mode,
+      done: 1,
+      total: 1,
+      currentLabel: '',
+      genresAssigned,
+      audioScanned,
+    });
+  }
+
   return (
     <div className="space-y-4">
       {/* Header Controls */}
@@ -698,6 +939,123 @@ export function TierListView({
             />
           </div>
         </div>
+      </div>
+
+      {/* Full-Library Auto-Scanner Bar (Genres + Audio DSP v2) */}
+      <div className="p-3 rounded-2xl glass-card border border-cyan-400/25 bg-gradient-to-r from-cyan-500/[0.08] via-purple-500/[0.06] to-amber-500/[0.06] space-y-2">
+        {fullScanState?.running ? (
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Waves className="w-4 h-4 text-cyan-300 animate-pulse shrink-0" />
+                <span className="font-bold text-white">
+                  {fullScanState.phase === 'genres'
+                    ? 'Bước 1/2: Đang quét & tự gán Thể loại nghệ sĩ...'
+                    : 'Bước 2/2: Đang đo sóng âm DSP v2 & chấm Mood...'}
+                </span>
+                <span className="text-cyan-200 font-mono font-bold">
+                  {fullScanState.done}/{fullScanState.total}
+                </span>
+                {fullScanState.currentLabel && (
+                  <span className="text-zinc-400 truncate max-w-[240px]">
+                    ({fullScanState.currentLabel})
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => fullScanAbortRef.current?.abort()}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/45 text-rose-200 text-xs font-bold cursor-pointer"
+              >
+                <Pause className="w-3 h-3" />
+                Dừng (giữ tiến độ)
+              </button>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-black/50 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-cyan-400 to-purple-400 transition-all duration-200"
+                style={{
+                  width: `${
+                    fullScanState.total > 0
+                      ? Math.min(100, Math.round((fullScanState.done / fullScanState.total) * 100))
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-cyan-200 flex items-center gap-1.5">
+                <Waves className="w-3.5 h-3.5" />
+                Quét &amp; Chấm toàn bộ nhạc:
+              </span>
+              <span className="text-zinc-300 text-[11px]">
+                Sóng DSP v2:{' '}
+                <strong className="text-cyan-300">
+                  {libraryScanStats.audioV2Count}/{libraryScanStats.totalTracks}
+                </strong>{' '}
+                bài • Nghệ sĩ thiếu/lệch tag:{' '}
+                <strong className="text-purple-300">
+                  {libraryScanStats.artistsNeedingGenres.length}/{libraryScanStats.totalUniqueArtists}
+                </strong>
+              </span>
+              {fullScanState?.phase === 'done' && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[10px] font-semibold">
+                  ✓ Đã gán tag cho {fullScanState.genresAssigned} nghệ sĩ • đo sóng{' '}
+                  {fullScanState.audioScanned} bài
+                  <button
+                    type="button"
+                    onClick={() => setFullScanState(null)}
+                    className="hover:text-white cursor-pointer font-bold"
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(libraryScanStats.artistsNeedingGenres.length > 0 ||
+                libraryScanStats.audioNeedsScan > 0) ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void runFullLibraryScan('both')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-400 text-black text-[11px] font-black hover:brightness-110 cursor-pointer"
+                    title="Tự động tra & gán thể loại thiếu rồi đo sóng âm DSP v2 cho toàn bộ thư viện để bạn chỉ cần dùng Survey để duyệt"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Quét toàn bộ (Thể loại + Sóng)
+                  </button>
+                  {libraryScanStats.artistsNeedingGenres.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void runFullLibraryScan('genres')}
+                      className="px-2.5 py-1 rounded-full bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/35 text-purple-200 text-[11px] font-bold cursor-pointer"
+                    >
+                      Chỉ quét Thể loại ({libraryScanStats.artistsNeedingGenres.length})
+                    </button>
+                  )}
+                  {libraryScanStats.audioNeedsScan > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void runFullLibraryScan('audio')}
+                      className="px-2.5 py-1 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-cyan-200 text-[11px] font-bold cursor-pointer"
+                    >
+                      Chỉ đo Sóng ({libraryScanStats.audioNeedsScan})
+                    </button>
+                  )}
+                </>
+              ) : (
+                <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[11px] font-bold">
+                  ✓ Toàn bộ thư viện đã quét xong — sẵn sàng duyệt trong Survey!
+                </span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {subTab === 'quality' ? (
@@ -2891,12 +3249,34 @@ export function TierListView({
                     </span>
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {surveyNotice && (
                     <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-bold">
                       {surveyNotice}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const e = target.effectiveEnergy;
+                      saveTrackUserMeta(target.track, {
+                        manualEnergy: e,
+                        manualMood: e >= 68 ? 'peak' : e <= 42 ? 'chill' : 'mid',
+                        genreVerify: 'verified',
+                      });
+                      setSurveyCount((c) => c + 1);
+                      setSurveyNotice('✓ Đã duyệt Mood & Thể loại!');
+                      pickWeightedSurveyIndices({
+                        justCalibratedUri: target.track.uri,
+                        justCalibratedEnergy: e,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/45 text-emerald-100 text-xs font-black cursor-pointer"
+                    title="Nếu điểm Mood và Thể loại tự chấm đã chuẩn, bấm 1 chạm để xác nhận duyệt & chuyển bài tiếp"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Duyệt nhanh &amp; Tiếp
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

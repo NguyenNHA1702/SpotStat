@@ -610,20 +610,11 @@ export function estimateTrackMood(
 
   const reasons: string[] = [];
 
-  // 1) Tag baseline
+  // 1) Tag baseline (pure average so genre tags only act as a smooth baseline, never dominating audio/evaluation)
   const jitter = (hashStringUnit(track.uri || track.name) - 0.5) * 6;
   let tagBase = 50 + jitter;
   if (tagScores.length > 0) {
-    const avg = tagScores.reduce((a, b) => a + b, 0) / tagScores.length;
-    const maxScore = Math.max(...tagScores);
-    const minScore = Math.min(...tagScores);
-    if (maxScore >= 72 && minScore >= 42) {
-      tagBase = maxScore * 0.72 + avg * 0.28;
-    } else if (minScore <= 35 && maxScore < 72) {
-      tagBase = minScore * 0.65 + avg * 0.35;
-    } else {
-      tagBase = avg;
-    }
+    tagBase = tagScores.reduce((a, b) => a + b, 0) / tagScores.length;
     reasons.push(`Tag: ${(musicalTags.length > 0 ? musicalTags : tags).slice(0, 2).join(', ')}`);
   } else if (formatScores.length > 0) {
     tagBase = formatScores.reduce((a, b) => a + b, 0) / formatScores.length;
@@ -712,13 +703,13 @@ export function estimateTrackMood(
 
   let energy: number;
   if (audioScore !== null && tagScores.length > 0) {
-    const wAudio = hasDspV2 ? 0.74 : 0.68;
+    const wAudio = hasDspV2 ? 0.9 : 0.86;
     energy = audioScore * wAudio + tagBase * (1 - wAudio);
   } else if (audioScore !== null && formatScores.length > 0) {
     const formatAvg = formatScores.reduce((a, b) => a + b, 0) / formatScores.length;
-    energy = audioScore * 0.85 + formatAvg * 0.15;
+    energy = audioScore * 0.92 + formatAvg * 0.08;
   } else if (audioScore !== null) {
-    energy = audioScore * 0.86 + 54 * 0.14;
+    energy = audioScore * 0.94 + 52 * 0.06;
   } else {
     energy = tagScores.length > 0 || formatScores.length > 0 ? tagBase + jitter * 0.8 : tagBase;
   }
@@ -819,8 +810,8 @@ export function estimateTrackMood(
           : 0;
 
       let totalShift = Math.max(
-        -14,
-        Math.min(14, bandShift + tagShift * 0.6 + artistShift * 0.75)
+        -24,
+        Math.min(24, bandShift + tagShift * 0.85 + artistShift * 1.0)
       );
       if (energy >= 74 && calibration.highBandShift === 0 && artistShift === 0 && totalShift < 0) {
         totalShift = 0;
@@ -1068,7 +1059,7 @@ export function buildMoodCalibrationProfile(
 
   const shrinkBand = (sum: number, w: number) =>
     w > 0
-      ? Math.max(-8, Math.min(8, Math.round((sum / w) * (w / (w + 6)) * 100) / 100))
+      ? Math.max(-14, Math.min(14, Math.round((sum / w) * (w / (w + 3)) * 100) / 100))
       : 0;
 
   const lowBandShift = shrinkBand(lowSum, lowW);
@@ -1207,15 +1198,15 @@ export function buildMoodCalibrationProfile(
   const tagShifts: Record<string, number> = {};
   for (const [tag, { sum, weight, count }] of tagAcc.entries()) {
     if (count < 2 || weight < 1.5) continue;
-    const shrunk = (sum / weight) * (weight / (weight + 4));
-    const clamped = Math.max(-10, Math.min(10, Math.round(shrunk * 100) / 100));
+    const shrunk = (sum / weight) * (weight / (weight + 2.5));
+    const clamped = Math.max(-15, Math.min(15, Math.round(shrunk * 100) / 100));
     if (Math.abs(clamped) >= 0.4) tagShifts[tag] = clamped;
   }
 
   const artistShifts: Record<string, number> = {};
   for (const [artist, { sum, weight }] of artistAcc.entries()) {
-    const shrunk = (sum / weight) * (weight / (weight + 3));
-    const clamped = Math.max(-12, Math.min(12, Math.round(shrunk * 100) / 100));
+    const shrunk = (sum / weight) * (weight / (weight + 1.2));
+    const clamped = Math.max(-22, Math.min(22, Math.round(shrunk * 100) / 100));
     if (Math.abs(clamped) >= 0.4) artistShifts[artist] = clamped;
   }
 
