@@ -5051,6 +5051,14 @@ export function App() {
         onInspectTrack={(track) => setModalTarget({ type: 'track', track })}
         builtInPlayer={builtInPlayer}
         onReauthForStreaming={() => void handleConnectSpotify()}
+        onRetryBuiltInPlayer={() => {
+          if (builtInPlayer.message) {
+            setError(`Loa nội bộ SpotStats: ${builtInPlayer.message}`);
+          }
+          if (tokens?.access_token) {
+            void window.spotifyBridge?.initBuiltInPlayer?.(tokens.access_token, true);
+          }
+        }}
         onActivateBuiltInDevice={(deviceId) => {
           void (async () => {
             try {

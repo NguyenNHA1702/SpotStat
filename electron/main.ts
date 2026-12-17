@@ -1313,10 +1313,16 @@ function renderSdkPlayerHtml(): string {
     (function () {
       var bridge = window.spotifyBridge;
       var player = null;
+      var lastDeviceId = null;
 
       function report(status, deviceId, message) {
+        if (deviceId) lastDeviceId = deviceId;
         if (bridge && bridge.reportSdkStatus) {
-          bridge.reportSdkStatus({ status: status, deviceId: deviceId || null, message: message });
+          bridge.reportSdkStatus({
+            status: status,
+            deviceId: deviceId !== undefined ? deviceId : lastDeviceId,
+            message: message
+          });
         }
       }
 
@@ -1339,22 +1345,27 @@ function renderSdkPlayerHtml(): string {
           });
 
           player.addListener('ready', function (data) {
-            report('ready', data && data.device_id ? data.device_id : null);
+            var devId = data && data.device_id ? data.device_id : null;
+            report('ready', devId);
           });
           player.addListener('not_ready', function () {
+            lastDeviceId = null;
             report('connecting', null, 'Loa nội bộ tạm mất kết nối, đang kết nối lại...');
           });
           player.addListener('initialization_error', function (err) {
+            lastDeviceId = null;
             report('error', null, (err && err.message) || 'Thiếu Widevine DRM để phát trực tiếp.');
           });
           player.addListener('authentication_error', function (err) {
+            lastDeviceId = null;
             report('needs_reauth', null, (err && err.message) || 'Cần đăng nhập lại Spotify để cấp quyền streaming.');
           });
           player.addListener('account_error', function (err) {
+            lastDeviceId = null;
             report('error', null, (err && err.message) || 'Spotify Web Playback yêu cầu tài khoản Spotify Premium.');
           });
           player.addListener('playback_error', function (err) {
-            report('error', null, (err && err.message) || 'Lỗi phát nhạc Spotify.');
+            report('error', lastDeviceId, (err && err.message) || 'Lỗi phát nhạc Spotify (DRM / VMP).');
           });
 
           player.connect().then(function (ok) {
@@ -1444,12 +1455,20 @@ async function ensureSdkWindow(): Promise<void> {
   await sdkWindow.loadURL(`http://${OAUTH_HOST}:${port}/sdk-player`);
 }
 
-ipcMain.handle('sdk:init', async (_event, accessToken: string) => {
+ipcMain.handle('sdk:init', async (_event, accessToken: string, forceRestart?: boolean) => {
   latestSdkToken = accessToken || null;
   if (!latestSdkToken) {
     return latestSdkStatus;
   }
-  if (latestSdkStatus.status === 'idle' || latestSdkStatus.status === 'error') {
+  const shouldRestart =
+    Boolean(forceRestart) ||
+    latestSdkStatus.status === 'error' ||
+    latestSdkStatus.status === 'needs_reauth';
+  if (shouldRestart && sdkWindow && !sdkWindow.isDestroyed()) {
+    sdkWindow.destroy();
+    sdkWindow = null;
+  }
+  if (latestSdkStatus.status === 'idle' || shouldRestart) {
     latestSdkStatus = { status: 'connecting', deviceId: null };
     mainWindow?.webContents.send('sdk:status', latestSdkStatus);
   }

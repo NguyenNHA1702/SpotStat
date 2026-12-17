@@ -28,6 +28,7 @@ interface PlayerBarProps {
   builtInPlayer?: BuiltInPlayerStatus;
   onReauthForStreaming?: () => void;
   onActivateBuiltInDevice?: (deviceId: string) => void;
+  onRetryBuiltInPlayer?: () => void;
 }
 
 function formatTime(ms: number): string {
@@ -47,6 +48,7 @@ export function PlayerBar({
   builtInPlayer,
   onReauthForStreaming,
   onActivateBuiltInDevice,
+  onRetryBuiltInPlayer,
 }: PlayerBarProps) {
   const [busy, setBusy] = useState(false);
   const [localProgress, setLocalProgress] = useState(0);
@@ -252,12 +254,14 @@ export function PlayerBar({
             Đang bật loa...
           </span>
         ) : builtInPlayer?.status === 'error' ? (
-          <span
-            title={builtInPlayer.message}
-            className="hidden md:inline text-[10px] text-rose-300/80 shrink-0 cursor-help"
+          <button
+            type="button"
+            onClick={onRetryBuiltInPlayer}
+            title={`${builtInPlayer.message || 'Lỗi trình phát nội bộ'} (Bấm để xem chi tiết & thử kết nối lại)`}
+            className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-[10px] text-rose-200 font-semibold cursor-pointer shrink-0"
           >
             ⚠ Loa nội bộ lỗi
-          </span>
+          </button>
         ) : null}
 
         {playback?.device && playback.device.id !== builtInPlayer?.deviceId && (

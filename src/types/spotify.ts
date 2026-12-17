@@ -118,7 +118,7 @@ export interface SpotifyBridge {
     source: 'deezer' | 'itunes' | null;
   }>;
   onTraySyncNow: (callback: () => void) => () => void;
-  initBuiltInPlayer?: (accessToken: string) => Promise<BuiltInPlayerStatus>;
+  initBuiltInPlayer?: (accessToken: string, forceRestart?: boolean) => Promise<BuiltInPlayerStatus>;
   getSdkToken?: () => Promise<string | null>;
   reportSdkStatus?: (status: BuiltInPlayerStatus) => void;
   onBuiltInPlayerStatus?: (callback: (status: BuiltInPlayerStatus) => void) => () => void;

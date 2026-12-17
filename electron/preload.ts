@@ -50,8 +50,8 @@ const bridge = {
     ipcRenderer.on('tray:sync-now', handler);
     return () => ipcRenderer.removeListener('tray:sync-now', handler);
   },
-  initBuiltInPlayer: (accessToken: string) =>
-    ipcRenderer.invoke('sdk:init', accessToken),
+  initBuiltInPlayer: (accessToken: string, forceRestart?: boolean) =>
+    ipcRenderer.invoke('sdk:init', accessToken, forceRestart),
   getSdkToken: () => ipcRenderer.invoke('sdk:get-token'),
   reportSdkStatus: (status: unknown) => {
     ipcRenderer.send('sdk:report-status', status);
