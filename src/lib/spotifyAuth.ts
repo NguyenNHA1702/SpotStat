@@ -3,6 +3,7 @@ import type { AuthTokens } from '../types/spotify';
 export const SPOTIFY_REDIRECT_URI = 'http://127.0.0.1:43821/callback';
 
 export const SPOTIFY_SCOPES = [
+  'streaming',
   'user-read-private',
   'user-read-email',
   'user-top-read',

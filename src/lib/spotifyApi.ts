@@ -334,6 +334,29 @@ export async function controlPlayback(
   return updated;
 }
 
+let builtInDeviceId: string | null = null;
+
+export function setBuiltInSpotifyDeviceId(id: string | null): void {
+  builtInDeviceId = id;
+}
+
+export function getBuiltInSpotifyDeviceId(): string | null {
+  return builtInDeviceId;
+}
+
+export async function transferPlaybackToDevice(
+  clientId: string,
+  tokens: AuthTokens,
+  deviceId: string,
+  play = false
+): Promise<AuthTokens> {
+  const { tokens: updated } = await spotifyFetch<void>('/me/player', clientId, tokens, {
+    method: 'PUT',
+    body: JSON.stringify({ device_ids: [deviceId], play }),
+  });
+  return updated;
+}
+
 export async function playTrackUris(
   clientId: string,
   tokens: AuthTokens,
@@ -345,23 +368,46 @@ export async function playTrackUris(
   }>('/me/player/devices', clientId, tokens);
 
   const devices = devData?.devices ?? [];
-  const target = devices.find((d) => d.is_active) ?? devices[0];
-  if (!target?.id) {
+  const target =
+    devices.find((d) => d.is_active) ??
+    devices.find(
+      (d) => (builtInDeviceId && d.id === builtInDeviceId) || d.name === 'SpotStats'
+    ) ??
+    devices[0];
+  const targetId = target?.id ?? builtInDeviceId;
+
+  if (!targetId) {
     throw new Error(
-      'Chưa có thiết bị Spotify nào đang mở. Hãy mở app Spotify trên máy tính hoặc điện thoại trước rồi bấm Play lại.'
+      'Chưa có thiết bị Spotify nào đang mở. Hãy bật loa nội bộ SpotStats (hoặc mở app Spotify) rồi bấm Play lại.'
     );
   }
 
-  const { tokens: updated } = await spotifyFetch<void>(
-    `/me/player/play?device_id=${encodeURIComponent(target.id)}`,
-    clientId,
-    t1,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ uris }),
-    }
-  );
-  return updated;
+  try {
+    const { tokens: updated } = await spotifyFetch<void>(
+      `/me/player/play?device_id=${encodeURIComponent(targetId)}`,
+      clientId,
+      t1,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ uris }),
+      }
+    );
+    return updated;
+  } catch (err) {
+    // Some newly connected Web Playback SDK devices require an explicit transfer before /play
+    const t2 = await transferPlaybackToDevice(clientId, t1, targetId, false).catch(() => null);
+    if (!t2) throw err;
+    const { tokens: updated } = await spotifyFetch<void>(
+      `/me/player/play?device_id=${encodeURIComponent(targetId)}`,
+      clientId,
+      t2,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ uris }),
+      }
+    );
+    return updated;
+  }
 }
 
 export async function fetchPlaylistTracks(

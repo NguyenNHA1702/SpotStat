@@ -221,26 +221,47 @@ export function applyPairwisePreference(
   trackB: SpotifyTrackItem,
   winner: 'A' | 'B' | 'tie',
   assignTier = true,
-  margin: 1 | 2 | 3 = 2
+  margin: 1 | 2 | 3 = 2,
+  options?: { freezeAnchorB?: boolean }
 ) {
   const metaA = getTrackUserMeta(trackA);
   const metaB = getTrackUserMeta(trackB);
   const ra = metaA?.ratingScore ?? 1000;
   const rb = metaB?.ratingScore ?? 1000;
-  const expectedA = 1 / (1 + Math.pow(10, (rb - ra) / 400));
-  const actualA = winner === 'A' ? 1 : winner === 'B' ? 0 : 0.5;
-  const k = winner === 'tie' ? 24 : margin === 3 ? 48 : margin === 1 ? 18 : 32;
-  const nextA = Math.round(ra + k * (actualA - expectedA));
-  const nextB = Math.round(rb + k * ((1 - actualA) - (1 - expectedA)));
+
+  let nextA = ra;
+  let nextB = rb;
+
+  if (options?.freezeAnchorB) {
+    // Keep benchmark trackB untouched; position trackA cleanly relative to rb
+    const step = margin === 3 ? 28 : margin === 1 ? 8 : 16;
+    if (winner === 'tie') {
+      nextA = rb - 1;
+    } else if (winner === 'A') {
+      nextA = Math.max(ra, rb + step);
+    } else {
+      nextA = Math.min(ra, rb - step);
+    }
+  } else if (winner === 'tie') {
+    nextA = rb - 1;
+  } else {
+    const expectedA = 1 / (1 + Math.pow(10, (rb - ra) / 400));
+    const actualA = winner === 'A' ? 1 : 0;
+    const k = margin === 3 ? 48 : margin === 1 ? 18 : 32;
+    nextA = Math.round(ra + k * (actualA - expectedA));
+    nextB = Math.round(rb + k * ((1 - actualA) - (1 - expectedA)));
+  }
 
   saveTrackUserMeta(trackA, {
     ratingScore: nextA,
     ...(assignTier ? { tier: metaA?.tier ?? scoreToTier(nextA) } : {}),
   });
-  saveTrackUserMeta(trackB, {
-    ratingScore: nextB,
-    ...(assignTier ? { tier: metaB?.tier ?? scoreToTier(nextB) } : {}),
-  });
+  if (!options?.freezeAnchorB && nextB !== rb) {
+    saveTrackUserMeta(trackB, {
+      ratingScore: nextB,
+      ...(assignTier ? { tier: metaB?.tier ?? scoreToTier(nextB) } : {}),
+    });
+  }
 }
 
 export function applyRelativeEnergyComparison(

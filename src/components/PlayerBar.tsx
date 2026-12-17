@@ -9,7 +9,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { AuthTokens } from '../types/spotify';
+import type { AuthTokens, BuiltInPlayerStatus } from '../types/spotify';
 import type { SpotifyPlaybackState, SpotifyTrackItem } from '../types/recap';
 import {
   controlPlayback,
@@ -25,6 +25,9 @@ interface PlayerBarProps {
   onPlaybackChange: (state: SpotifyPlaybackState | null) => void;
   onTokensUpdated: (tokens: AuthTokens) => void;
   onInspectTrack?: (track: SpotifyTrackItem) => void;
+  builtInPlayer?: BuiltInPlayerStatus;
+  onReauthForStreaming?: () => void;
+  onActivateBuiltInDevice?: (deviceId: string) => void;
 }
 
 function formatTime(ms: number): string {
@@ -41,6 +44,9 @@ export function PlayerBar({
   onPlaybackChange,
   onTokensUpdated,
   onInspectTrack,
+  builtInPlayer,
+  onReauthForStreaming,
+  onActivateBuiltInDevice,
 }: PlayerBarProps) {
   const [busy, setBusy] = useState(false);
   const [localProgress, setLocalProgress] = useState(0);
@@ -207,10 +213,56 @@ export function PlayerBar({
       </div>
 
       {/* Right: Device & Volume */}
-      <div className="flex items-center justify-end gap-3 w-[30%] min-w-[160px]">
-        {playback?.device && (
+      <div className="flex items-center justify-end gap-2.5 w-[30%] min-w-[180px]">
+        {builtInPlayer?.status === 'needs_reauth' && onReauthForStreaming ? (
+          <button
+            type="button"
+            onClick={onReauthForStreaming}
+            title={builtInPlayer.message || 'Đăng nhập lại 1 lần để nghe nhạc trực tiếp trong app'}
+            className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/45 text-[10px] font-bold text-amber-200 cursor-pointer shrink-0"
+          >
+            🔑 Bật loa nội bộ
+          </button>
+        ) : builtInPlayer?.status === 'ready' && builtInPlayer.deviceId ? (
+          <button
+            type="button"
+            onClick={() => onActivateBuiltInDevice?.(builtInPlayer.deviceId!)}
+            title={
+              playback?.device?.id === builtInPlayer.deviceId
+                ? 'Đang phát nhạc trực tiếp ngay trên SpotStats'
+                : 'Bấm để chuyển phát nhạc sang loa nội bộ SpotStats'
+            }
+            className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold cursor-pointer shrink-0 ${
+              playback?.device?.id === builtInPlayer.deviceId
+                ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                : 'bg-white/10 border-white/15 text-zinc-300 hover:text-white'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                playback?.device?.id === builtInPlayer.deviceId
+                  ? 'bg-emerald-400 animate-pulse'
+                  : 'bg-emerald-400/70'
+              }`}
+            />
+            SpotStats
+          </button>
+        ) : builtInPlayer?.status === 'connecting' ? (
+          <span className="hidden md:inline text-[10px] text-cyan-300 animate-pulse shrink-0">
+            Đang bật loa...
+          </span>
+        ) : builtInPlayer?.status === 'error' ? (
+          <span
+            title={builtInPlayer.message}
+            className="hidden md:inline text-[10px] text-rose-300/80 shrink-0 cursor-help"
+          >
+            ⚠ Loa nội bộ lỗi
+          </span>
+        ) : null}
+
+        {playback?.device && playback.device.id !== builtInPlayer?.deviceId && (
           <div
-            className="hidden md:flex items-center gap-1.5 text-xs text-[var(--accent-primary)] truncate max-w-[140px]"
+            className="hidden lg:flex items-center gap-1 text-xs text-[var(--accent-primary)] truncate max-w-[115px]"
             title={playback.device.name}
           >
             <Laptop2 className="w-3.5 h-3.5 shrink-0" />

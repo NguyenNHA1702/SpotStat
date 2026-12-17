@@ -118,6 +118,16 @@ export interface SpotifyBridge {
     source: 'deezer' | 'itunes' | null;
   }>;
   onTraySyncNow: (callback: () => void) => () => void;
+  initBuiltInPlayer?: (accessToken: string) => Promise<BuiltInPlayerStatus>;
+  getSdkToken?: () => Promise<string | null>;
+  reportSdkStatus?: (status: BuiltInPlayerStatus) => void;
+  onBuiltInPlayerStatus?: (callback: (status: BuiltInPlayerStatus) => void) => () => void;
+}
+
+export interface BuiltInPlayerStatus {
+  status: 'idle' | 'connecting' | 'ready' | 'needs_reauth' | 'error';
+  deviceId: string | null;
+  message?: string;
 }
 
 export type TrackEnergyShape = 'steady' | 'rising' | 'falling' | 'drop';

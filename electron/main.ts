@@ -30,6 +30,15 @@ try {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let sdkWindow: BrowserWindow | null = null;
+let sdkServer: http.Server | null = null;
+let sdkServerPort: number | null = null;
+let latestSdkToken: string | null = null;
+let latestSdkStatus: {
+  status: 'idle' | 'connecting' | 'ready' | 'needs_reauth' | 'error';
+  deviceId: string | null;
+  message?: string;
+} = { status: 'idle', deviceId: null };
 let tray: Tray | null = null;
 let isQuitting = false;
 let activeOAuthServer: http.Server | null = null;
@@ -1292,11 +1301,205 @@ ipcMain.handle(
   }
 );
 
-app.on('before-quit', () => {
-  isQuitting = true;
+function renderSdkPlayerHtml(): string {
+  return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>SpotStats Audio Engine</title>
+</head>
+<body>
+  <script>
+    (function () {
+      var bridge = window.spotifyBridge;
+      var player = null;
+
+      function report(status, deviceId, message) {
+        if (bridge && bridge.reportSdkStatus) {
+          bridge.reportSdkStatus({ status: status, deviceId: deviceId || null, message: message });
+        }
+      }
+
+      window.onSpotifyWebPlaybackSDKReady = function () {
+        try {
+          player = new window.Spotify.Player({
+            name: 'SpotStats',
+            volume: 0.75,
+            getOAuthToken: function (cb) {
+              if (bridge && bridge.getSdkToken) {
+                bridge.getSdkToken().then(function (tok) {
+                  cb(tok || '');
+                }).catch(function () {
+                  cb('');
+                });
+              } else {
+                cb('');
+              }
+            }
+          });
+
+          player.addListener('ready', function (data) {
+            report('ready', data && data.device_id ? data.device_id : null);
+          });
+          player.addListener('not_ready', function () {
+            report('connecting', null, 'Loa nội bộ tạm mất kết nối, đang kết nối lại...');
+          });
+          player.addListener('initialization_error', function (err) {
+            report('error', null, (err && err.message) || 'Thiếu Widevine DRM để phát trực tiếp.');
+          });
+          player.addListener('authentication_error', function (err) {
+            report('needs_reauth', null, (err && err.message) || 'Cần đăng nhập lại Spotify để cấp quyền streaming.');
+          });
+          player.addListener('account_error', function (err) {
+            report('error', null, (err && err.message) || 'Spotify Web Playback yêu cầu tài khoản Spotify Premium.');
+          });
+          player.addListener('playback_error', function (err) {
+            report('error', null, (err && err.message) || 'Lỗi phát nhạc Spotify.');
+          });
+
+          player.connect().then(function (ok) {
+            if (!ok) {
+              report('error', null, 'Không thể kết nối Spotify Web Playback SDK.');
+            }
+          }).catch(function (err) {
+            report('error', null, String(err));
+          });
+        } catch (err) {
+          report('error', null, String(err));
+        }
+      };
+
+      var script = document.createElement('script');
+      script.src = 'https://sdk.scdn.co/spotify-player.js';
+      script.async = true;
+      script.onerror = function () {
+        report('error', null, 'Không tải được Spotify Web Playback SDK.');
+      };
+      document.head.appendChild(script);
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+async function ensureSdkServer(): Promise<number> {
+  if (sdkServer && sdkServerPort) return sdkServerPort;
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      if (!req.url || !req.url.startsWith('/sdk-player')) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(renderSdkPlayerHtml());
+    });
+
+    server.on('error', () => {
+      // Fallback to random ephemeral port if 43822 is busy
+      const fallback = http.createServer((req, res) => {
+        if (!req.url || !req.url.startsWith('/sdk-player')) {
+          res.writeHead(404);
+          res.end('Not found');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(renderSdkPlayerHtml());
+      });
+      fallback.listen(0, OAUTH_HOST, () => {
+        const addr = fallback.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 43822;
+        sdkServer = fallback;
+        sdkServerPort = port;
+        resolve(port);
+      });
+      fallback.on('error', reject);
+    });
+
+    server.listen(43822, OAUTH_HOST, () => {
+      sdkServer = server;
+      sdkServerPort = 43822;
+      resolve(43822);
+    });
+  });
+}
+
+async function ensureSdkWindow(): Promise<void> {
+  if (sdkWindow && !sdkWindow.isDestroyed()) return;
+  const port = await ensureSdkServer();
+  sdkWindow = new BrowserWindow({
+    show: false,
+    width: 320,
+    height: 240,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      autoplayPolicy: 'no-user-gesture-required',
+    },
+  });
+  sdkWindow.on('closed', () => {
+    sdkWindow = null;
+  });
+  await sdkWindow.loadURL(`http://${OAUTH_HOST}:${port}/sdk-player`);
+}
+
+ipcMain.handle('sdk:init', async (_event, accessToken: string) => {
+  latestSdkToken = accessToken || null;
+  if (!latestSdkToken) {
+    return latestSdkStatus;
+  }
+  if (latestSdkStatus.status === 'idle' || latestSdkStatus.status === 'error') {
+    latestSdkStatus = { status: 'connecting', deviceId: null };
+    mainWindow?.webContents.send('sdk:status', latestSdkStatus);
+  }
+  try {
+    await ensureSdkWindow();
+  } catch (err) {
+    latestSdkStatus = {
+      status: 'error',
+      deviceId: null,
+      message: err instanceof Error ? err.message : 'Lỗi khởi tạo trình phát nội bộ.',
+    };
+    mainWindow?.webContents.send('sdk:status', latestSdkStatus);
+  }
+  return latestSdkStatus;
 });
 
-app.whenReady().then(() => {
+ipcMain.handle('sdk:get-token', () => latestSdkToken);
+
+ipcMain.on('sdk:report-status', (_event, status) => {
+  if (status && typeof status === 'object') {
+    latestSdkStatus = status;
+    mainWindow?.webContents.send('sdk:status', latestSdkStatus);
+  }
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  if (sdkWindow && !sdkWindow.isDestroyed()) {
+    sdkWindow.destroy();
+    sdkWindow = null;
+  }
+  if (sdkServer) {
+    sdkServer.close();
+    sdkServer = null;
+    sdkServerPort = null;
+  }
+});
+
+app.whenReady().then(async () => {
+  try {
+    const ecs = require('electron') as {
+      components?: { whenReady?: () => Promise<void> };
+    };
+    if (ecs.components?.whenReady) {
+      await ecs.components.whenReady();
+    }
+  } catch {
+    // Non-ECS Electron or Widevine init issue; app continues normally
+  }
+
   ensureTray();
   const bg = getBackgroundSettings();
   try {
@@ -1315,6 +1518,15 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   closeActiveOAuthServer();
+  if (sdkWindow && !sdkWindow.isDestroyed()) {
+    sdkWindow.destroy();
+    sdkWindow = null;
+  }
+  if (sdkServer) {
+    sdkServer.close();
+    sdkServer = null;
+    sdkServerPort = null;
+  }
   if (process.platform !== 'darwin') {
     app.quit();
   }

@@ -15,6 +15,10 @@
   "build": {
     "appId": "com.personal.spotstats",
     "productName": "SpotStats",
+    "electronVersion": "35.7.5+wvcus",
+    "electronDownload": {
+      "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
+    },
     "directories": {
       "output": "release"
     },

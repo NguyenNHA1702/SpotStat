@@ -50,6 +50,17 @@ const bridge = {
     ipcRenderer.on('tray:sync-now', handler);
     return () => ipcRenderer.removeListener('tray:sync-now', handler);
   },
+  initBuiltInPlayer: (accessToken: string) =>
+    ipcRenderer.invoke('sdk:init', accessToken),
+  getSdkToken: () => ipcRenderer.invoke('sdk:get-token'),
+  reportSdkStatus: (status: unknown) => {
+    ipcRenderer.send('sdk:report-status', status);
+  },
+  onBuiltInPlayerStatus: (callback: (status: unknown) => void) => {
+    const handler = (_event: unknown, status: unknown) => callback(status);
+    ipcRenderer.on('sdk:status', handler);
+    return () => ipcRenderer.removeListener('sdk:status', handler);
+  },
 };
 
 contextBridge.exposeInMainWorld('spotifyBridge', bridge);

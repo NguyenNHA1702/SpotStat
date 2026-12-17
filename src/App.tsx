@@ -48,7 +48,7 @@ import type {
   ThemeConfig,
   TimeRange,
 } from './types/recap';
-import type { AuthTokens, SpotifyUser } from './types/spotify';
+import type { AuthTokens, BuiltInPlayerStatus, SpotifyUser } from './types/spotify';
 import {
   buildSpotifyAuthUrl,
   exchangeCodeForTokens,
@@ -81,6 +81,8 @@ import {
   saveArtistGenresOverride,
   saveBatchArtistGenresOverride,
   saveCachedArtistGenres,
+  setBuiltInSpotifyDeviceId,
+  transferPlaybackToDevice,
 } from './lib/spotifyApi';
 import {
   CANONICAL_GENRES,
@@ -190,6 +192,44 @@ export function App() {
   const [playlists, setPlaylists] = useState<SpotifyPlaylistItem[]>([]);
   const [historyStats, setHistoryStats] = useState<HistoryStats | null>(null);
   const [playback, setPlayback] = useState<SpotifyPlaybackState | null>(null);
+  const [builtInPlayer, setBuiltInPlayer] = useState<BuiltInPlayerStatus>({
+    status: 'idle',
+    deviceId: null,
+  });
+
+  useEffect(() => {
+    const off = window.spotifyBridge?.onBuiltInPlayerStatus?.((st) => {
+      setBuiltInPlayer(st);
+      setBuiltInSpotifyDeviceId(st.status === 'ready' ? st.deviceId : null);
+    });
+    return () => {
+      off?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const accessToken = tokens?.access_token;
+    if (!accessToken) {
+      setBuiltInPlayer({ status: 'idle', deviceId: null });
+      setBuiltInSpotifyDeviceId(null);
+      return;
+    }
+    if (tokens.scope && !tokens.scope.split(/\s+/).includes('streaming')) {
+      setBuiltInPlayer({
+        status: 'needs_reauth',
+        deviceId: null,
+        message: 'Cần đăng nhập lại 1 lần để bật quyền phát nhạc trực tiếp trong app.',
+      });
+      setBuiltInSpotifyDeviceId(null);
+      return;
+    }
+    void window.spotifyBridge?.initBuiltInPlayer?.(accessToken).then((st) => {
+      if (st) {
+        setBuiltInPlayer(st);
+        setBuiltInSpotifyDeviceId(st.status === 'ready' ? st.deviceId : null);
+      }
+    });
+  }, [tokens?.access_token, tokens?.scope]);
   const [selectedArtist, setSelectedArtist] = useState<SpotifyArtistItem | null>(null);
   const [selectedTrack, setSelectedTrack] = useState<SpotifyTrackItem | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
@@ -5009,6 +5049,24 @@ export function App() {
         onPlaybackChange={setPlayback}
         onTokensUpdated={setTokens}
         onInspectTrack={(track) => setModalTarget({ type: 'track', track })}
+        builtInPlayer={builtInPlayer}
+        onReauthForStreaming={() => void handleConnectSpotify()}
+        onActivateBuiltInDevice={(deviceId) => {
+          void (async () => {
+            try {
+              const updated = await transferPlaybackToDevice(clientId, tokens, deviceId, false);
+              setTokens(updated);
+              setTimeout(async () => {
+                const { state } = await fetchPlaybackState(clientId, updated);
+                setPlayback(state);
+              }, 350);
+            } catch (err) {
+              setError(
+                err instanceof Error ? err.message : 'Không chuyển được phát sang loa SpotStats.'
+              );
+            }
+          })();
+        }}
       />
 
       {/* Track & Artist Detail Modal */}

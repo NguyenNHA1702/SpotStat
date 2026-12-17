@@ -3024,12 +3024,41 @@ export function TierListView({
             setSurveyQualityStep(Math.min(maxQSteps, nextStep));
             setSurveyQualityBounds([nextLo, nextHi]);
 
-            // Auto-assign Tier from converged boundary if target didn't have one yet
-            if (converged && refQuality.meta?.tier && !target.meta?.tier) {
-              saveTrackUserMeta(target.track, { tier: refQuality.meta.tier });
-            }
-
+            // Auto-assign Tier & bracket-exact ratingScore on convergence
             if (converged) {
+              if (win === 'tie') {
+                const tieScore = (refQuality.meta?.ratingScore ?? 1000) - 1;
+                const resolvedTier = refQuality.meta?.tier ?? target.meta?.tier;
+                saveTrackUserMeta(target.track, {
+                  ratingScore: tieScore,
+                  ...(resolvedTier && !target.meta?.tier ? { tier: resolvedTier } : {}),
+                });
+              } else {
+                const lowerAnchor =
+                  nextLo > 0 ? qualityAnchors[Math.min(qualityAnchors.length - 1, nextLo - 1)] : null;
+                const upperAnchor =
+                  nextHi < qualityAnchors.length - 1 ? qualityAnchors[Math.max(0, nextHi + 1)] : null;
+                const loScore = lowerAnchor?.meta?.ratingScore ?? null;
+                const hiScore = upperAnchor?.meta?.ratingScore ?? null;
+                let exactScore = target.meta?.ratingScore ?? refQuality.meta?.ratingScore ?? 1000;
+                if (typeof loScore === 'number' && typeof hiScore === 'number') {
+                  exactScore = Math.round((loScore + hiScore) / 2);
+                } else if (typeof loScore === 'number') {
+                  exactScore = loScore + 15;
+                } else if (typeof hiScore === 'number') {
+                  exactScore = hiScore - 15;
+                }
+                const resolvedTier =
+                  lowerAnchor?.meta?.tier ??
+                  upperAnchor?.meta?.tier ??
+                  refQuality.meta?.tier ??
+                  target.meta?.tier;
+                saveTrackUserMeta(target.track, {
+                  ratingScore: exactScore,
+                  ...(resolvedTier && !target.meta?.tier ? { tier: resolvedTier } : {}),
+                });
+              }
+
               setSurveyQualityDone(true);
               if (effectiveIntensityDone || maxISteps === 0) {
                 setSurveyNotice('Đã tìm xong biên → Chuyển sang bài mới!');
@@ -3466,14 +3495,21 @@ export function TierListView({
                       <button
                         type="button"
                         onClick={() => {
-                          const others = qualityAnchors.filter((x) => x.track.uri !== refQuality.track.uri);
+                          const others = qualityAnchors
+                            .slice(qLo, qHi + 1)
+                            .filter((x) => x.track.uri !== refQuality.track.uri);
                           if (others.length > 0) {
                             setSurveyRefQualityUri(pickFrom(others).track.uri);
+                            setSurveyNotice('Đã đổi bài mốc khác (giữ nguyên thứ hạng)');
+                          } else {
+                            setSurveyQualityDone(true);
+                            setSurveyNotice('Đã bỏ qua so sánh Độ hay');
                           }
                         }}
                         className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-zinc-200 font-semibold cursor-pointer"
+                        title="Không rõ bài nào hay hơn — đổi bài mốc khác hoặc bỏ qua mà không làm lệch thứ hạng"
                       >
-                        Skip mốc →
+                        🤷 Chưa rõ / Đổi mốc
                       </button>
                     )}
                   </div>
@@ -3561,7 +3597,8 @@ export function TierListView({
                                 refQuality.track,
                                 opt.win,
                                 false,
-                                opt.margin
+                                opt.margin,
+                                { freezeAnchorB: true }
                               );
                               setSurveyCount((c) => c + 1);
                               setSurveyNotice(`Đã chấm Độ hay: ${opt.label}`);
