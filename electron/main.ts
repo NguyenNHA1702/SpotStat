@@ -145,6 +145,13 @@ function writeJsonFile(filename: string, data: unknown): void {
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
 }
 
+function isPackagedRuntime(): boolean {
+  // Keep executable named `electron.exe` for Castlabs Widevine VMP (.sig),
+  // which makes Electron's built-in `app.isPackaged` return false.
+  // `process.defaultApp` is true only when launched as `electron .` during dev.
+  return app.isPackaged || !process.defaultApp;
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1240,
@@ -161,11 +168,17 @@ function createWindow(): void {
     },
   });
 
-  const isDev = !app.isPackaged;
+  const distHtmlPath = path.join(__dirname, '../dist/index.html');
+  const isDev = !isPackagedRuntime();
   if (isDev) {
+    mainWindow.webContents.once('did-fail-load', (_e, _code, _desc, validatedURL) => {
+      if (validatedURL.startsWith('http://127.0.0.1:5173') && fs.existsSync(distHtmlPath)) {
+        void mainWindow?.loadFile(distHtmlPath);
+      }
+    });
     void mainWindow.loadURL('http://127.0.0.1:5173');
   } else {
-    void mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+    void mainWindow.loadFile(distHtmlPath);
   }
 
   mainWindow.on('close', (event) => {
@@ -505,9 +518,11 @@ ipcMain.handle('app:create-desktop-shortcut', () => {
   const desktopDir = app.getPath('desktop');
   const shortcutPath = path.join(desktopDir, 'SpotStats.lnk');
   const appRoot = app.getAppPath();
-  const isPackaged = app.isPackaged;
+  const isPackaged = isPackagedRuntime();
 
-  const unpackedExe = path.join(appRoot, 'release', 'win-unpacked', 'SpotStats.exe');
+  const unpackedElectronExe = path.join(appRoot, 'release', 'win-unpacked', 'electron.exe');
+  const unpackedSpotStatsExe = path.join(appRoot, 'release', 'win-unpacked', 'SpotStats.exe');
+  const unpackedExe = fs.existsSync(unpackedElectronExe) ? unpackedElectronExe : unpackedSpotStatsExe;
   const targetExe = isPackaged
     ? process.execPath
     : fs.existsSync(unpackedExe)
